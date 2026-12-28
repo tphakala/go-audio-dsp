@@ -338,7 +338,8 @@ func TestFitReuse(t *testing.T) {
 	run(f, short, longSpan)  // same hop, new drain length
 	run(f, clip, shortSpan)  // new hop (more start-edge windows than the cache holds)
 	run(f, short, shortSpan) // new hop and drain length
-	// An abandoned stream: a block is half full when the next Reset comes.
+	// An abandoned stream: the analyzer still holds samples when the next Reset
+	// comes.
 	if err := f.Reset(longSpan); err != nil {
 		t.Fatal(err)
 	}
@@ -600,25 +601,46 @@ func TestFitColumnsMatchAveragedFrames(t *testing.T) {
 }
 
 // TestFitResetDropsPartialBlock checks that a stream abandoned part way through
-// a block leaves nothing in the next one.
+// a block leaves nothing in the next one, whether that averages again or has one
+// frame per column. Both signals end before the column limit, where Finish would
+// flush a frame count left over from the abandoned block.
 func TestFitResetDropsPartialBlock(t *testing.T) {
 	clip := soxSignal(t, soxRef{})
-	const span = 15 * 24000
-	fresh, err := newTestFit(t, 24000, 256, 258, dolphShape(100)).Compute(clip, span)
-	if err != nil {
-		t.Fatal(err)
+	const abandonedSpan = 15 * 24000
+	cases := []struct {
+		name  string
+		sig   []float32
+		span  int64
+		block int
+	}{
+		{"averaging again", clip, abandonedSpan, 16},
+		{"one frame per column", clip[:3000], 6000, 1},
 	}
-	f := newTestFit(t, 24000, 256, 258, dolphShape(100))
-	if err := f.Reset(span); err != nil {
-		t.Fatal(err)
-	}
-	f.Feed(clip[:3000], func([]float32, int) {}) // two columns and a partial block
-	got, err := f.Compute(clip, span)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !sameBits(got.Data, fresh.Data) {
-		t.Error("columns after an abandoned stream differ from a fresh Fit")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTestFit(t, 24000, 256, 258, dolphShape(100))
+			if err := f.Reset(abandonedSpan); err != nil {
+				t.Fatal(err)
+			}
+			f.Feed(clip[:3000], func([]float32, int) {}) // two columns and a partial block
+			if f.count == 0 {
+				t.Fatal("setup: no pending frames")
+			}
+			got, err := fitColumns(f, c.sig, c.span, []int{len(c.sig)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.BlockSteps() != c.block {
+				t.Fatalf("BlockSteps() = %d, want %d", f.BlockSteps(), c.block)
+			}
+			want, err := fitColumns(newTestFit(t, 24000, 256, 258, dolphShape(100)), c.sig, c.span, []int{len(c.sig)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(got, want, sameBits) {
+				t.Errorf("%d columns after an abandoned stream differ from the %d of a fresh Fit", len(got), len(want))
+			}
+		})
 	}
 }
 
