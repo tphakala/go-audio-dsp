@@ -338,7 +338,8 @@ func TestFitReuse(t *testing.T) {
 	run(f, short, longSpan)  // same hop, new drain length
 	run(f, clip, shortSpan)  // new hop (more start-edge windows than the cache holds)
 	run(f, short, shortSpan) // new hop and drain length
-	// An abandoned stream: a block is half full when the next Reset comes.
+	// An abandoned stream: the analyzer still holds samples when the next Reset
+	// comes.
 	if err := f.Reset(longSpan); err != nil {
 		t.Fatal(err)
 	}
@@ -516,26 +517,130 @@ func TestFitIgnoresSamplesPastTheKeptColumns(t *testing.T) {
 	}
 }
 
+// averagedColumns is the reference for TestFitColumnsMatchAveragedFrames. It
+// reruns signal through f's analyzer and averages every block of frames, a block
+// of one included, by adding to zeros and scaling by 1/len(block).
+func averagedColumns(tb testing.TB, f *Fit, signal []float32) [][]float32 {
+	tb.Helper()
+	if err := f.an.Reset(f.Hop()); err != nil {
+		tb.Fatal(err)
+	}
+	var frames [][]float32
+	keep := func(power []float32) { frames = append(frames, slices.Clone(power)) }
+	f.an.Feed(signal, keep)
+	f.an.Finish(keep)
+	var cols [][]float32
+	for block := range slices.Chunk(frames, f.BlockSteps()) {
+		acc := make([]float32, f.sc.hi)
+		for _, power := range block {
+			for i, p := range power {
+				acc[i] += p
+			}
+		}
+		mean := float32(1 / float64(len(block)))
+		for i := range acc {
+			acc[i] *= mean
+		}
+		col := make([]float32, f.Bins())
+		f.sc.apply(col, acc)
+		cols = append(cols, col)
+	}
+	return cols[:min(len(cols), f.cfg.Columns)]
+}
+
+// TestFitColumnsMatchAveragedFrames checks every column bit for bit against
+// averagedColumns. A Fit converts the frame directly when BlockSteps is 1 and
+// averages otherwise, and both must give what averaging gives. MinHz is above
+// bin 0, so a column read from the wrong bin offset differs.
+func TestFitColumnsMatchAveragedFrames(t *testing.T) {
+	const rate, span = 24000, 2 * 24000
+	rng := rand.New(rand.NewPCG(3, 5))
+	noise := make([]float32, span+500)
+	for i := range noise {
+		noise[i] = float32(rng.Float64() - 0.5)
+	}
+	cases := []struct {
+		name     string
+		columns  int
+		samples  int
+		block    int
+		wantCols int
+	}{
+		// The last columns come from the drain frames Finish runs.
+		{"one frame, clip shorter than the span", 200, 30000, 1, 125},
+		// 202 frames, the last two from the drain and past the column limit.
+		{"one frame, drain past the column limit", 200, 48380, 1, 200},
+		// 63 frames: 12 whole blocks and one of 3 frames.
+		{"blocks, last one partial", 20, 30000, 5, 13},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, err := NewFit(FitConfig{SampleRate: rate, FrameSize: 1024, Columns: c.columns, Window: hannShape, MinHz: 500})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sig := noise[:c.samples]
+			got, err := fitColumns(f, sig, span, []int{3000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.BlockSteps() != c.block {
+				t.Fatalf("BlockSteps() = %d, want %d", f.BlockSteps(), c.block)
+			}
+			want := averagedColumns(t, f, sig)
+			if n := f.NumColumns(int64(len(sig))); len(got) != n || len(want) != n || n != c.wantCols {
+				t.Fatalf("%d columns, reference %d, NumColumns %d, want %d", len(got), len(want), n, c.wantCols)
+			}
+			for i := range got {
+				if !sameBits(got[i], want[i]) {
+					t.Fatalf("column %d of %d differs from the averaged frames", i, len(got))
+				}
+			}
+		})
+	}
+}
+
 // TestFitResetDropsPartialBlock checks that a stream abandoned part way through
-// a block leaves nothing in the next one.
+// a block leaves nothing in the next one, whether that averages again or has one
+// frame per column. Both signals end before the column limit, where Finish would
+// flush a frame count left over from the abandoned block.
 func TestFitResetDropsPartialBlock(t *testing.T) {
 	clip := soxSignal(t, soxRef{})
-	const span = 15 * 24000
-	fresh, err := newTestFit(t, 24000, 256, 258, dolphShape(100)).Compute(clip, span)
-	if err != nil {
-		t.Fatal(err)
+	const abandonedSpan = 15 * 24000
+	cases := []struct {
+		name  string
+		sig   []float32
+		span  int64
+		block int
+	}{
+		{"averaging again", clip, abandonedSpan, 16},
+		{"one frame per column", clip[:3000], 6000, 1},
 	}
-	f := newTestFit(t, 24000, 256, 258, dolphShape(100))
-	if err := f.Reset(span); err != nil {
-		t.Fatal(err)
-	}
-	f.Feed(clip[:3000], func([]float32, int) {}) // two columns and a partial block
-	got, err := f.Compute(clip, span)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !sameBits(got.Data, fresh.Data) {
-		t.Error("columns after an abandoned stream differ from a fresh Fit")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTestFit(t, 24000, 256, 258, dolphShape(100))
+			if err := f.Reset(abandonedSpan); err != nil {
+				t.Fatal(err)
+			}
+			f.Feed(clip[:3000], func([]float32, int) {}) // two columns and a partial block
+			if f.count == 0 {
+				t.Fatal("setup: no pending frames")
+			}
+			got, err := fitColumns(f, c.sig, c.span, []int{len(c.sig)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.BlockSteps() != c.block {
+				t.Fatalf("BlockSteps() = %d, want %d", f.BlockSteps(), c.block)
+			}
+			want, err := fitColumns(newTestFit(t, 24000, 256, 258, dolphShape(100)), c.sig, c.span, []int{len(c.sig)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(got, want, sameBits) {
+				t.Errorf("%d columns after an abandoned stream differ from the %d of a fresh Fit", len(got), len(want))
+			}
+		})
 	}
 }
 
