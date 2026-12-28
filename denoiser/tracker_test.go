@@ -106,7 +106,8 @@ func TestMCRAIgnoresToneBurst(t *testing.T) {
 
 // TestMCRAFollowsInTimeNotFrames checks that the start-up and the recursive average
 // span the same length of audio at every overlap from mcraOverlap up: a level step
-// halfway through the start-up leaves the same estimate after the same time.
+// halfway through the start-up leaves the same estimate after the same time. Below
+// mcraOverlap the tracker keeps the constants of mcraOverlap.
 func TestMCRAFollowsInTimeNotFrames(t *testing.T) {
 	estimate := func(overlap int) float32 {
 		m := newMCRA(1, 1000, overlap)
@@ -123,6 +124,9 @@ func TestMCRAFollowsInTimeNotFrames(t *testing.T) {
 		if got := estimate(overlap); math.Abs(dbRatio(got, want)) > 0.05 {
 			t.Errorf("overlap %d: estimate %g after the same time, want %g as at overlap %d", overlap, got, want, mcraOverlap)
 		}
+	}
+	if got, want := newMCRA(4, 10, 2), newMCRA(4, 10, mcraOverlap); !reflect.DeepEqual(got, want) {
+		t.Errorf("tracker at overlap 2 = %+v, want that of overlap %d, %+v", got, mcraOverlap, want)
 	}
 }
 
