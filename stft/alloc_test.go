@@ -6,10 +6,7 @@
 
 package stft
 
-import (
-	"runtime"
-	"testing"
-)
+import "testing"
 
 func TestZeroAlloc(t *testing.T) {
 	const n, hop = 512, 128
@@ -186,9 +183,9 @@ func TestEdgeAnalyzerHopSwapZeroAlloc(t *testing.T) {
 // A Dolph-Chebyshev analyzer whose windows all come from the shared cache still
 // evaluates the ones past the per-kind cap (32) inside Feed or Finish, which must
 // not allocate: Reset builds the plan and scratch ahead of them. The cache is
-// warmed by a first analyzer, so the second allocates nothing in Feed and Finish
-// whatever its own Reset did; runtime.MemStats is read around each call because
-// AllocsPerRun's warm-up call would hide a first-call allocation.
+// warmed by a first analyzer, so a later one allocates nothing in Feed and Finish
+// whatever its own Reset did. Each run gets its own fresh analyzer, because the
+// AllocsPerRun warm-up call would hide a first-call allocation of a shared one.
 func TestEdgeAnalyzerPastCapFeedAndFinishDoNotAllocateWhenCached(t *testing.T) {
 	shape := WindowShape{Family: ShapeDolphChebyshev, AttenuationDB: 106.5}
 	cases := []struct {
@@ -202,50 +199,38 @@ func TestEdgeAnalyzerPastCapFeedAndFinishDoNotAllocateWhenCached(t *testing.T) {
 		// (4087-23)/127 + 1 = 33 frames.
 		{"drain-only-past-cap", 8192, 127, 8200, false, true},
 	}
-	mallocs := func() uint64 {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		return ms.Mallocs
-	}
+	// AllocsPerRun counts the whole process and rounds the average down, so up to
+	// runs-1 allocations by the Go runtime itself do not fail the test.
+	const runs = 10
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cache := newEdgeWindowCache(edgeWindowCacheBytes)
-			cfg := EdgeConfig{FrameSize: c.n, Shape: shape}
 			in := testSignal(c.l)
 			onFrame := func([]float32) {}
 
-			warm, err := newEdgeAnalyzer(cfg, cache)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := warm.Reset(c.hop); err != nil {
-				t.Fatal(err)
-			}
-			warm.Feed(in, onFrame)
-			warm.Finish(onFrame)
+			_, err := runEdge(newEdgeCached(t, c.n, shape, cache), c.hop, in)
+			noErr(t, err)
 
-			a, err := newEdgeAnalyzer(cfg, cache)
-			if err != nil {
-				t.Fatal(err)
+			fresh := make([]*EdgeAnalyzer, runs+1) // one more for the warm-up call
+			for i := range fresh {
+				a := newEdgeCached(t, c.n, shape, cache)
+				if a.windowBuilds != 0 {
+					t.Fatalf("fresh analyzer evaluated %d windows at construction, want 0 (the plan would exist before Reset)", a.windowBuilds)
+				}
+				noErr(t, a.Reset(c.hop))
+				fresh[i] = a
 			}
-			if a.windowBuilds != 0 {
-				t.Fatalf("fresh analyzer evaluated %d windows at construction, want 0 (the plan would exist before Reset)", a.windowBuilds)
+			measure := func(call func(*EdgeAnalyzer)) (allocs float64, builds uint64) {
+				last, i := fresh[runs], 0
+				before := last.windowBuilds
+				allocs = testing.AllocsPerRun(runs, func() {
+					call(fresh[i])
+					i++
+				})
+				return allocs, last.windowBuilds - before
 			}
-			if err := a.Reset(c.hop); err != nil {
-				t.Fatal(err)
-			}
-			builds := a.windowBuilds
-
-			before := mallocs()
-			a.Feed(in, onFrame)
-			feedAllocs := mallocs() - before
-			feedBuilds := a.windowBuilds - builds
-
-			builds = a.windowBuilds
-			before = mallocs()
-			a.Finish(onFrame)
-			finishAllocs := mallocs() - before
-			finishBuilds := a.windowBuilds - builds
+			feedAllocs, feedBuilds := measure(func(a *EdgeAnalyzer) { a.Feed(in, onFrame) })
+			finishAllocs, finishBuilds := measure(func(a *EdgeAnalyzer) { a.Finish(onFrame) })
 
 			// The row must exercise the path it names, else it proves nothing.
 			if c.feed != (feedBuilds > 0) {
@@ -255,10 +240,10 @@ func TestEdgeAnalyzerPastCapFeedAndFinishDoNotAllocateWhenCached(t *testing.T) {
 				t.Errorf("Finish evaluated %d windows, want some = %v", finishBuilds, c.finish)
 			}
 			if feedAllocs != 0 {
-				t.Errorf("Feed allocated %d times with every cacheable window cached, want 0", feedAllocs)
+				t.Errorf("Feed allocated %v times with every cacheable window cached, want 0", feedAllocs)
 			}
 			if finishAllocs != 0 {
-				t.Errorf("Finish allocated %d times with every cacheable window cached, want 0", finishAllocs)
+				t.Errorf("Finish allocated %v times with every cacheable window cached, want 0", finishAllocs)
 			}
 		})
 	}
