@@ -9,10 +9,23 @@ const (
 	mcraAlphaD = 0.95 // noise update smoothing
 )
 
+// mcraStartFrames is how many frames the start-up averages before the minimum
+// search begins. One periodogram bin is a high-variance draw: about one in ten lies
+// 10 dB or more below its mean. An estimate seeded from such a draw stays there: the
+// minimum starts just as low, the smoothed power rises past mcraDelta times it, and
+// the gate stays shut until the two-buffer minimum has rotated twice. The mean of
+// (1+mcraAlphaS)/(1-mcraAlphaS) = 9 independent frames has the variance of the
+// smoothed power it hands over to; 3 more make up for the frames that straddle the
+// end of a leading silence at the default 75% overlap. More would only take a longer
+// piece of any signal present at the start for noise.
+const mcraStartFrames = 12
+
 // mcra is a minima-controlled recursive-averaging noise tracker: per bin it
 // smooths the frame power, tracks its minimum over a sliding window (the
 // two-buffer trick), and updates the noise estimate only in frames where the
-// smoothed power is within mcraDelta of that minimum (signal absent).
+// smoothed power is within mcraDelta of that minimum (signal absent). The first
+// mcraStartFrames frames that are not digital silence are averaged without a
+// presence decision.
 //
 // The presence decision is hard (p = I, the paper's a_p is 0 here) rather
 // than smoothed with a_p = 0.2: with the soft update, the first frame of a
@@ -23,7 +36,7 @@ type mcra struct {
 	s, smin, stmp []float32 // smoothed power, window minimum, running minimum
 	noise         []float32 // the estimate the denoiser reads
 	window, count int
-	started       bool
+	start         int // start-up frames averaged so far, up to mcraStartFrames
 }
 
 func newMCRA(bins, window int) *mcra {
@@ -38,37 +51,24 @@ func newMCRA(bins, window int) *mcra {
 	return m
 }
 
-// reset clears the tracker; the estimate reads epsPower until the first
-// update (so frames before the tracker starts pass through unattenuated).
+// reset clears the tracker; the estimate reads epsPower until the first frame
+// that is not digital silence (so frames before the tracker starts pass through
+// unattenuated).
 func (m *mcra) reset() {
-	m.started = false
+	m.start = 0
 	m.count = 0
+	clear(m.s) // the start-up mean builds on it, and a non-finite bin keeps it
 	for k := range m.noise {
+		m.smin[k] = math.MaxFloat32 // unset until the start-up ends, see startUp
+		m.stmp[k] = math.MaxFloat32
 		m.noise[k] = epsPower
 	}
 }
 
 // update feeds one frame's power spectrum.
 func (m *mcra) update(power []float32) {
-	if !m.started {
-		// Seed the smoothed power and the noise estimate from the first frame,
-		// but seed the minima at +Inf so they snap to the *smoothed* power on the
-		// next frame rather than latching onto this single raw periodogram value.
-		// A raw first frame is a high-variance draw: an unlucky low outlier would
-		// otherwise seed smin so low that the presence gate never opens, freezing
-		// that bin's estimate for the ~2 windows the two-buffer minimum needs to
-		// forget it.
-		for k, v := range power {
-			if !(v < math.MaxFloat32) { // NaN or +Inf: keep the state finite
-				v = epsPower
-			}
-			m.s[k] = v
-			m.smin[k] = math.MaxFloat32
-			m.stmp[k] = math.MaxFloat32
-			m.noise[k] = max(v, epsPower)
-		}
-		m.started = true
-		m.count = 1
+	if m.start < mcraStartFrames {
+		m.startUp(power)
 		return
 	}
 	for k, pw := range power {
@@ -91,4 +91,44 @@ func (m *mcra) update(power []float32) {
 		copy(m.stmp, m.s)
 		m.count = 0
 	}
+}
+
+// startUp feeds one of the first mcraStartFrames frames: the smoothed power and
+// the noise estimate are the running mean so far. The minima stay unset, so the
+// search begins with the first value smoothed from the settled mean and not at the
+// lowest value on the way there.
+//
+// A frame of digital silence is skipped. It says nothing about the noise that
+// follows, and a minimum of zero would shut the gate on every bin. The skip ends
+// with the start-up: where a noise gate has cut the audio between calls to digital
+// silence, skipping that silence for the whole stream would leave the tracker
+// nothing but calls to learn from, and the denoiser would attenuate every one.
+// Until the start-up ends, a call too short to fill it leaves the rest of it to the
+// next call.
+func (m *mcra) startUp(power []float32) {
+	if silent(power) {
+		return
+	}
+	m.start++
+	w := 1 / float32(m.start)
+	for k, pw := range power {
+		if !(pw < math.MaxFloat32) { // NaN or +Inf: the bin keeps its mean
+			continue
+		}
+		m.s[k] += (pw - m.s[k]) * w
+		m.noise[k] = max(m.s[k], epsPower)
+	}
+}
+
+// silent reports whether no bin of a frame holds finite power above epsPower, the
+// floor of the noise estimate: digital silence, or a frame with nothing to measure.
+// That is far stricter than silencePower, which also takes a very quiet recording
+// for silence; noise at that level is still noise to start from.
+func silent(power []float32) bool {
+	for _, pw := range power {
+		if pw > epsPower && pw < math.MaxFloat32 {
+			return false
+		}
+	}
+	return true
 }

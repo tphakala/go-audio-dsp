@@ -12,9 +12,10 @@
 // from one of three sources: a profile measured from a caller-selected
 // noise-only excerpt (NoiseProfileFromSamples), a profile measured
 // automatically from the quietest part of a clip (EstimateNoiseProfile, or
-// NoiseProfileEstimator for a clip fed in chunks), or an
-// adaptive minima-controlled tracker that runs when no profile is set. The
-// Light, LightMedium, Medium and Heavy strengths map onto the gain floor and
+// NoiseProfileEstimator for a clip fed in chunks), or an adaptive
+// minima-controlled tracker that runs when no profile is set, starting from the
+// average of the first dozen frames that are not digital silence. The Light,
+// LightMedium, Medium and Heavy strengths map onto the gain floor and
 // aggressiveness, and Params exposes every knob: the estimator, the residual
 // gain floor, decision-directed smoothing and optional smoothing across
 // frequency bins.

@@ -136,7 +136,11 @@ sources:
    buffer of about 0.3 MB at 48 kHz plus one float32 per hop block), without
    ever holding the clip as float32.
 3. An adaptive minima-controlled recursive averaging (MCRA) tracker that runs
-   when no profile is set, so the estimate follows slowly changing noise.
+   when no profile is set, so the estimate follows slowly changing noise. It
+   starts from the average of the first 12 frames that are not digital silence
+   (about 80 ms at 48 kHz with the default frame and hop size), so a sound present
+   in any of them is averaged into the estimate and can be attenuated as noise,
+   and so can later sounds in the same band until the estimate has fallen again.
 
 ## Methods
 
