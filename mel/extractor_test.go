@@ -1,9 +1,11 @@
 package mel
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/tphakala/go-audio-dsp/stft"
@@ -644,5 +646,131 @@ func TestExtractorRealPowerLawHandDerived(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestExtractorBanksReadingFewBins projects banks that read no bin or a single one,
+// where the analyzer row and the projector's scratch are at their shortest. Each
+// must give what the same row gives next to a row on the last bin, which makes the
+// whole spectrum available.
+func TestExtractorBanksReadingFewBins(t *testing.T) {
+	lastBin := []float32{0, 0, 0, 0, 1}
+	sig := []float32{1, 2, 3, -1, 2, 5, 1, -3}
+	rows := map[string][]float32{
+		"no bin": {0, 0, 0, 0, 0},
+		"bin 0":  {1, 0, 0, 0, 0},
+		"bin 1":  {0, 1, 0, 0, 0},
+	}
+	for name, row := range rows {
+		for _, input := range []Input{InputPower, InputMagnitude, InputReal} {
+			t.Run(name+"/"+input.String(), func(t *testing.T) {
+				firstMel := func(bank ...[]float32) float32 {
+					fb, err := FilterbankFromRows(bank)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ex, err := New(Config{SampleRate: 8, FrameSize: 8, Filterbank: fb, Input: input})
+					if err != nil {
+						t.Fatal(err)
+					}
+					m := ex.Compute(sig, stft.NoPad)
+					return m.At(0, 0)
+				}
+				got, want := firstMel(row), firstMel(row, lastBin)
+				if got != want {
+					t.Errorf("got %g, want %g", got, want)
+				}
+				if (got == 0) != (name == "no bin") {
+					t.Errorf("got %g: only the row without a bin may project to 0", got)
+				}
+			})
+		}
+	}
+}
+
+// TestExtractorAgainstLibrosaGolden pins the whole BSG-BAT front end (framing,
+// window, FFT, filterbank, log) against librosa 0.11.0, which the model's reference
+// code calls with the default center=True and zero padding. The other tests compare
+// with this module's own stft.Plan, so a change to the window or the padding would
+// move both sides together.
+//
+// The fixture comes from this script (librosa 0.11.0, numpy 2.5.5), run outside the
+// repository; reference tools stay test-time only:
+//
+//	import json, sys
+//	import librosa, numpy as np
+//
+//	s, sig = 0, []
+//	for _ in range(1536):
+//	    s = (s * 1664525 + 1013904223) % 2**32
+//	    sig.append(((s >> 20) - 2048) / 32768)
+//	S = librosa.feature.melspectrogram(
+//	    y=np.array(sig), sr=384000, n_fft=1024, hop_length=768,
+//	    n_mels=128, fmin=9000, fmax=150000)
+//	out = {
+//	    "_source": "librosa.feature.melspectrogram",
+//	    "_librosa_version": librosa.__version__,
+//	    "_numpy_version": np.__version__,
+//	    "_note": "Golden reference for the BSG-BAT log-mel front end. Regenerate with the script quoted in mel/extractor_test.go; reference tools are test-time only.",
+//	    "log_mel": [[round(float(v), 7) for v in col] for col in np.log10(S + 1e-6).T],
+//	}
+//	json.dump(out, open(sys.argv[1], "w"), indent=2)
+//
+// The signal is white noise from an integer generator, which has no rounding to
+// differ between the two languages and puts energy in every band. Its peak is
+// 0.0625 because float32 arithmetic drifts past 1e-5 on loud input. 1536 samples are
+// two hops: frames 0 and 2 are half padding, which is where the pad mode shows, and
+// frame 1 has none. The worst difference measured is 7.6e-7 (arm64 without SIMD).
+func TestExtractorAgainstLibrosaGolden(t *testing.T) {
+	data, err := os.ReadFile("testdata/librosa_logmel_golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden struct {
+		LogMel [][]float64 `json:"log_mel"` // [frame][mel]
+	}
+	if err := json.Unmarshal(data, &golden); err != nil {
+		t.Fatal(err)
+	}
+	sig := make([]float32, 1536)
+	var s uint32
+	for i := range sig {
+		s = s*1664525 + 1013904223
+		sig[i] = float32(int(s>>20)-2048) / 32768
+	}
+	ex, err := New(Config{
+		SampleRate: 384000, FrameSize: 1024, HopSize: 768, NumMels: 128,
+		MinHz: 9000, MaxHz: 150000, Log: Log10, LogOffset: 1e-6,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// worst returns each frame's largest absolute difference from the golden values.
+	worst := func(pad stft.PadMode) []float64 {
+		m := ex.Compute(sig, pad)
+		if m.Frames != 3 || len(golden.LogMel) != 3 {
+			t.Fatalf("%s: %d frames, golden %d, want 3", padName(pad), m.Frames, len(golden.LogMel))
+		}
+		diffs := make([]float64, m.Frames)
+		for f, want := range golden.LogMel {
+			if len(want) != m.Mels {
+				t.Fatalf("golden frame %d has %d mels, want %d", f, len(want), m.Mels)
+			}
+			for i, got := range m.Column(f) {
+				diffs[f] = max(diffs[f], math.Abs(float64(got)-want[i])) // max propagates NaN
+			}
+		}
+		return diffs
+	}
+	for f, d := range worst(stft.PadZero) {
+		if !(d <= 1e-5) { // fail-closed on NaN
+			t.Errorf("PadZero frame %d is off by %g, want <= 1e-5", f, d)
+		}
+	}
+	reflect := worst(stft.PadReflect)
+	for _, f := range []int{0, 2} {
+		if !(reflect[f] > 0.1) {
+			t.Errorf("PadReflect frame %d is off by only %g, want > 0.1: the fixture no longer tells the pad modes apart", f, reflect[f])
+		}
 	}
 }

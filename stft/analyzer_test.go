@@ -1,6 +1,7 @@
 package stft
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"testing"
@@ -231,5 +232,83 @@ func TestAnalyzerFeedSpectrumMatchesFeed(t *testing.T) {
 		if !slices.Equal(got[f], want[f]) {
 			t.Fatalf("frame %d differs between mixed Feed/FeedSpectrum and one-shot Feed", f)
 		}
+	}
+}
+
+// TestAnalyzerLimitBins walks one analyzer through a sequence of limits: under
+// each, Feed and FeedSpectrum hand out exactly the first bins of the full row, bit
+// for bit, with no capacity behind them. The limit survives Reset and a rejected
+// call, never changes NumBins, and NumBins restores the full row. Set with samples
+// buffered, it applies from the next frame and leaves the framing alone.
+func TestAnalyzerLimitBins(t *testing.T) {
+	const n, hop = 256, 96
+	sig := testSignal(5 * n)
+	a, err := NewAnalyzer(Config{FrameSize: n, HopSize: hop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := a.NumBins()
+	var specs [][]complex64
+	var powers [][]float32
+	a.Feed(sig, func(spec []complex64, power []float32) {
+		specs = append(specs, slices.Clone(spec))
+		powers = append(powers, slices.Clone(power))
+	})
+
+	for _, bins := range []int{77, 1, full} {
+		if err := a.LimitBins(bins); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []int{0, full + 1} {
+			if err := a.LimitBins(bad); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("LimitBins(%d) err = %v, want ErrInvalidConfig", bad, err)
+			}
+		}
+		if a.NumBins() != full {
+			t.Fatalf("limit %d: NumBins = %d, want %d", bins, a.NumBins(), full)
+		}
+		a.Reset()
+		frames := 0
+		a.Feed(sig, func(spec []complex64, power []float32) {
+			if !slices.Equal(spec, specs[frames][:bins]) || !slices.Equal(power, powers[frames][:bins]) {
+				t.Fatalf("limit %d: Feed frame %d is not the first %d bins of the full row", bins, frames, bins)
+			}
+			if cap(spec) != bins || cap(power) != bins {
+				t.Fatalf("limit %d: capacity %d and %d reaches bins that were not computed", bins, cap(spec), cap(power))
+			}
+			frames++
+		})
+		if frames != len(specs) {
+			t.Fatalf("limit %d: Feed gave %d frames, want %d", bins, frames, len(specs))
+		}
+		a.Reset()
+		frames = 0
+		a.FeedSpectrum(sig, func(spec []complex64) {
+			if !slices.Equal(spec, specs[frames][:bins]) || cap(spec) != bins {
+				t.Fatalf("limit %d: FeedSpectrum frame %d is not exactly the first %d bins of the full row", bins, frames, bins)
+			}
+			frames++
+		})
+		if frames != len(specs) {
+			t.Fatalf("limit %d: FeedSpectrum gave %d frames, want %d", bins, frames, len(specs))
+		}
+	}
+
+	a.Reset()
+	frames, want := 0, full
+	onFrame := func(_ []complex64, power []float32) {
+		if !slices.Equal(power, powers[frames][:want]) {
+			t.Fatalf("frame %d is not the first %d bins of the full row", frames, want)
+		}
+		frames++
+	}
+	a.Feed(sig[:300], onFrame) // one frame, and samples left over
+	if err := a.LimitBins(5); err != nil {
+		t.Fatal(err)
+	}
+	want = 5
+	a.Feed(sig[300:], onFrame)
+	if frames != len(powers) {
+		t.Fatalf("a limit set mid-stream gave %d frames, want %d", frames, len(powers))
 	}
 }

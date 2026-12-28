@@ -254,6 +254,43 @@ func TestSubRangeBins(t *testing.T) {
 	}
 }
 
+// TestSubRangeComputesOnlyItsBins pins that a frequency range stops the analyzer
+// at the range's last bin, and that the columns still equal the same rows of a
+// full-range spectrogram, bit for bit.
+func TestSubRangeComputesOnlyItsBins(t *testing.T) {
+	const n, lo, hi = 1024, 22, 107 // the bins TestSubRangeBins derives
+	cfg := Config{SampleRate: 48000, FrameSize: n, HopSize: 256, MinHz: 1000, MaxHz: 5000}
+	a, _, err := buildEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := 0
+	a.Feed(make([]float32, n), func(_ []complex64, power []float32) { got = len(power) })
+	if got != hi {
+		t.Errorf("analyzer computes %d bins, want %d", got, hi)
+	}
+
+	ranged, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MinHz, cfg.MaxHz = 0, 0
+	full, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := twoPartialSignal(48000)
+	sub, all := ranged.Compute(sig), full.Compute(sig)
+	if sub.Frames == 0 || sub.Frames != all.Frames {
+		t.Fatalf("frames = %d and %d, want equal and nonzero", sub.Frames, all.Frames)
+	}
+	for f := range sub.Frames {
+		if !slices.Equal(sub.Column(f), all.Column(f)[lo:hi]) {
+			t.Fatalf("frame %d differs from rows [%d, %d) of the full range", f, lo, hi)
+		}
+	}
+}
+
 func TestComputeIntoBufferTooSmall(t *testing.T) {
 	const sr, n, hop = 16000, 256, 64
 	s, err := New(Config{SampleRate: sr, FrameSize: n, HopSize: hop, Scale: Power})

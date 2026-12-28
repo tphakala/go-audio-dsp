@@ -2,6 +2,7 @@ package stft
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/tphakala/simd/c64"
 	"github.com/tphakala/simd/f32"
@@ -21,8 +22,8 @@ type Analyzer struct {
 
 	buf   []float32   // analysis buffer, len n; the next frame once fill == n
 	fill  int         // samples currently in buf
-	spec  []complex64 // per-frame Hermitian half-spectrum, reused
-	power []float32   // per-frame magnitude-squared, reused
+	spec  []complex64 // per-frame Hermitian half-spectrum, reused; len is the bin limit, cap NumBins
+	power []float32   // per-frame magnitude-squared, reused; len and cap as spec
 }
 
 // NewAnalyzer builds a streaming Analyzer for cfg. It validates cfg and returns
@@ -58,6 +59,23 @@ func (a *Analyzer) HopSize() int { return a.hop }
 // NumBins returns FrameSize/2 + 1, the Hermitian half-spectrum length.
 func (a *Analyzer) NumBins() int { return a.p.NumBins() }
 
+// LimitBins makes Feed and FeedSpectrum compute and hand out only the first n bins
+// of every frame, bit-identical to the same bins of the full row. It saves time
+// for a consumer that reads only a low band. n must be in [1, NumBins()]; any
+// other value returns an error wrapping ErrInvalidConfig and changes nothing.
+// The default is the full row, which LimitBins(NumBins()) restores. The limit
+// applies from the next frame that completes, survives Reset and does not change
+// NumBins. Do not limit an Analyzer whose spectrum is resynthesized: Inverse and
+// Synthesizer.Add take the missing bins as zero, which low-passes the frame.
+func (a *Analyzer) LimitBins(n int) error {
+	if n < 1 || n > a.NumBins() {
+		return fmt.Errorf("%w: LimitBins must be in [1, NumBins=%d], got %d", ErrInvalidConfig, a.NumBins(), n)
+	}
+	a.spec = a.spec[:n]
+	a.power = a.power[:n]
+	return nil
+}
+
 // NumFrames reports how many frames a whole-clip pass over a signal of signalLen
 // samples completes under pad, so a streaming caller can size a matrix the same
 // way a Plan caller does. For NoPad (the streaming framing) it is
@@ -82,14 +100,14 @@ func (a *Analyzer) InFill() int { return a.fill }
 
 // Feed pushes src into the analysis buffer and, for every frame that completes,
 // runs the windowed real-input transform and its magnitude-squared power, then
-// calls onFrame with that frame's Hermitian half-spectrum (len NumBins) and power
-// (len NumBins). Both slices are Analyzer-owned and valid only until onFrame
-// returns; onFrame may modify spec in place (for example to apply a per-bin gain
-// before Inverse), and nothing reads spec or power after it returns. Frames
-// complete on hop boundaries; a Feed that does not complete a frame calls onFrame
-// zero times. onFrame must not be nil. Allocation-free when onFrame does not
-// allocate or let its arguments escape. A consumer that does not read power should
-// call FeedSpectrum, which skips the power pass.
+// calls onFrame with that frame's Hermitian half-spectrum and power, each NumBins
+// long, or as long as LimitBins allows. Both slices are Analyzer-owned and valid
+// only until onFrame returns; onFrame may modify spec in place (for example to
+// apply a per-bin gain before Inverse), and nothing reads spec or power after it
+// returns. Frames complete on hop boundaries; a Feed that does not complete a frame
+// calls onFrame zero times. onFrame must not be nil. Allocation-free when onFrame
+// does not allocate or let its arguments escape. A consumer that does not read
+// power should call FeedSpectrum, which skips the power pass.
 func (a *Analyzer) Feed(src []float32, onFrame func(spec []complex64, power []float32)) {
 	for {
 		var ok bool
@@ -97,14 +115,16 @@ func (a *Analyzer) Feed(src []float32, onFrame func(spec []complex64, power []fl
 			return
 		}
 		c64.AbsSq(a.power, a.spec)
-		onFrame(a.spec, a.power)
+		// Clipped, so a callback that reslices past the LimitBins limit panics instead
+		// of reading bins this frame did not compute.
+		onFrame(slices.Clip(a.spec), slices.Clip(a.power))
 		a.slide()
 	}
 }
 
 // FeedSpectrum is Feed without the magnitude-squared pass: it buffers, frames and
-// transforms identically, and calls onFrame with the Hermitian half-spectrum (len
-// NumBins) of every frame that completes. The ownership, ordering, in-place
+// transforms identically, and calls onFrame with the Hermitian half-spectrum (as
+// long as in Feed) of every frame that completes. The ownership, ordering, in-place
 // modification, InFill and allocation rules are those of Feed. It suits consumers
 // that read the spectrum itself (for example its real part) and never the power.
 // Feed and FeedSpectrum share the framing state, so they may be mixed on one
@@ -115,7 +135,7 @@ func (a *Analyzer) FeedSpectrum(src []float32, onFrame func(spec []complex64)) {
 		if src, ok = a.next(src); !ok {
 			return
 		}
-		onFrame(a.spec)
+		onFrame(slices.Clip(a.spec))
 		a.slide()
 	}
 }
@@ -147,15 +167,15 @@ func (a *Analyzer) slide() {
 // Inverse transforms a Hermitian half-spectrum spec back to at most FrameSize
 // real time samples, writing into dst and returning the count. It is the inverse
 // of the transform Feed runs (spec scaled by 1/FrameSize), so a consumer can
-// modify the spec handed to onFrame and resynthesize the frame. Allocation-free;
-// it reuses the plan scratch, so it must not run concurrently with Feed on the
-// same Analyzer.
+// modify the spec handed to onFrame and resynthesize the frame. Bins past
+// len(spec) count as zero. Allocation-free; it reuses the plan scratch, so it must
+// not run concurrently with Feed on the same Analyzer.
 func (a *Analyzer) Inverse(dst []float32, spec []complex64) int {
 	return a.p.IRFFT(dst, spec)
 }
 
 // Reset clears the analysis buffer so the next Feed starts a new stream. The
-// configured window is kept.
+// configured window and the LimitBins limit are kept.
 func (a *Analyzer) Reset() {
 	clear(a.buf)
 	a.fill = 0

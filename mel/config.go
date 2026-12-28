@@ -261,9 +261,9 @@ const dotProductMinWidth = 16
 type projector struct {
 	fb       *Filterbank
 	input    Input
-	src      []float32 // per-bin source scratch, len NumBins, for InputMagnitude (sqrt) and InputReal (real parts)
+	src      []float32 // per-bin source scratch, len hi, for InputMagnitude (sqrt) and InputReal (real parts)
 	im       []float32 // imaginary parts thrown away by the real-part deinterleave, len hi-lo, InputReal only
-	lo, hi   int       // union of nonempty row spans; the sub-range of src that is filled
+	lo, hi   int       // union of nonempty row spans: the sub-range of src that is filled
 	log      Log
 	offset   float32 // LogOffset cast once
 	floor    float32 // LogFloor cast once
@@ -271,10 +271,10 @@ type projector struct {
 	abs      bool    // take |x| before the power law; set for the signed InputReal
 }
 
-// fromPower writes one mel column into dst (len NumMels) from a frame's power (len
-// NumBins, Analyzer-owned) for InputPower and InputMagnitude. dst and power must
-// not alias. Every arithmetic pass runs through simd with scalar fallbacks under
-// SIMD_DISABLE=all. Allocation-free.
+// fromPower writes one mel column into dst (len NumMels) from a frame's power (at
+// least hi bins, Analyzer-owned) for InputPower and InputMagnitude. dst and power
+// must not alias. Every arithmetic pass runs through simd with scalar fallbacks
+// under SIMD_DISABLE=all. Allocation-free.
 func (p *projector) fromPower(dst, power []float32) {
 	src := power
 	if p.input == InputMagnitude {
@@ -294,9 +294,9 @@ func (p *projector) fromPower(dst, power []float32) {
 }
 
 // fromSpectrum writes one mel column into dst (len NumMels) from a frame's
-// Hermitian half-spectrum (len NumBins, Analyzer-owned) for InputReal: the signed
-// real part Re(X) is projected, not the magnitude. dst and spec must not alias.
-// Allocation-free.
+// Hermitian half-spectrum (at least hi bins, Analyzer-owned) for InputReal: the
+// signed real part Re(X) is projected, not the magnitude. dst and spec must not
+// alias. Allocation-free.
 func (p *projector) fromSpectrum(dst []float32, spec []complex64) {
 	// Same active-range reasoning as fromPower: only bins some row reads are
 	// deinterleaved. The imaginary parts land in the throwaway im scratch.
@@ -311,7 +311,7 @@ func (p *projector) fromSpectrum(dst []float32, spec []complex64) {
 // copying. A complex64 is two consecutive float32 (real first) with alignment 4 on
 // every GOARCH the module builds for (checked for amd64, arm64, 386, arm, mips,
 // mipsle, mips64le, windows/arm64 and darwin/arm64), so the view is aligned and
-// exactly 2*len(spec) long. spec must not be empty (NumBins >= 2).
+// exactly 2*len(spec) long. spec must not be empty.
 func interleaved(spec []complex64) []float32 {
 	return unsafe.Slice((*float32)(unsafe.Pointer(unsafe.SliceData(spec))), 2*len(spec))
 }
@@ -400,8 +400,15 @@ func buildEngine(cfg Config) (*stft.Analyzer, projector, error) {
 	case fb.NumBins() != a.NumBins():
 		return nil, projector{}, fmt.Errorf("%w: Filterbank.NumBins %d must equal FrameSize/2+1 = %d", ErrInvalidConfig, fb.NumBins(), a.NumBins())
 	}
+	lo, hi := fb.activeRange()
+	// No row reads a bin at or above hi, so the analyzer need not compute it. An
+	// all-empty bank reads none (hi 0), and LimitBins needs at least one. It cannot
+	// fail: a bank of either kind has the analyzer's NumBins here, and hi is within it.
+	_ = a.LimitBins(max(hi, 1))
 	pr := projector{
 		fb:       fb,
+		lo:       lo,
+		hi:       hi,
 		input:    cfg.Input,
 		log:      cfg.Log,
 		offset:   float32(cfg.LogOffset),
@@ -410,11 +417,10 @@ func buildEngine(cfg Config) (*stft.Analyzer, projector, error) {
 		abs:      cfg.Log == PowerLaw && cfg.Input == InputReal,
 	}
 	if cfg.Input == InputMagnitude || cfg.Input == InputReal {
-		pr.src = make([]float32, a.NumBins())
-		pr.lo, pr.hi = fb.activeRange()
+		pr.src = make([]float32, hi)
 	}
 	if cfg.Input == InputReal {
-		pr.im = make([]float32, pr.hi-pr.lo)
+		pr.im = make([]float32, hi-lo)
 	}
 	return a, pr, nil
 }

@@ -8,7 +8,7 @@ Orientation for coding agents and automated reviewers working on this repository
 
 1. **Build anywhere Go builds.** No cgo, no external binaries at runtime. Every package cross-compiles to every target BirdNET-Go ships on, including 32-bit ARM and little-endian MIPS.
 2. **Be fast without being fragile.** Hot loops go through `github.com/tphakala/simd` (AVX, NEON) with a portable Go fallback that gives the same result. Streaming blocks allocate nothing in steady state.
-3. **Be measurably correct.** Output is checked against reference implementations (ffmpeg `ebur128` and `afftdn`, librosa mel filterbanks, scipy Dolph-Chebyshev windows, sox `spectrogram` renders), not just against itself. ffmpeg and sox are test oracles, never runtime dependencies.
+3. **Be measurably correct.** Output is checked against reference implementations (ffmpeg `ebur128` and `afftdn`, librosa mel filterbanks and log-mel output, scipy Dolph-Chebyshev windows, sox `spectrogram` renders), not just against itself. ffmpeg and sox are test oracles, never runtime dependencies.
 
 Packages:
 
@@ -69,7 +69,7 @@ chain_alloc_test.go      Steady-state chain allocation test
 <pkg>/ffmpeg_test.go     ffmpeg oracle tests (loudnorm, denoiser)
 spectrogram/testdata/sox/  committed sox 14.4.2 spectrogram renders and their input clip (Fit oracle)
 denoiser/corpus_test.go  A/B against afftdn on a local real-clip corpus
-mel/testdata/            librosa mel filterbank golden values
+mel/testdata/            librosa mel filterbank and log-mel golden values
 stft/testdata/           scipy chebwin golden values
 internal/audiotest/      Test-only signal, metric and A/B helpers
 rules/                   ruleguard matchers
