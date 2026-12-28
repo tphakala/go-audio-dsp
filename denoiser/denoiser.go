@@ -30,8 +30,10 @@ type Denoiser struct {
 }
 
 // New returns a Denoiser for cfg. Until SetNoiseProfile is called the noise
-// estimate is adaptive: a minima-controlled tracker that needs about
-// Params.TrackWindowSec of audio to converge.
+// estimate is adaptive: a minima-controlled tracker that starts from the average
+// of its first 12 frames that are not digital silence (about 80 ms at the default
+// frame size) and follows the noise from there. A sound that fills those frames is
+// taken for noise.
 func New(cfg Config) (*Denoiser, error) {
 	rc, p, err := cfg.resolve()
 	if err != nil {

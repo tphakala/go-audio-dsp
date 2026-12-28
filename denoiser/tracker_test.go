@@ -3,8 +3,11 @@ package denoiser
 import (
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/tphakala/go-audio-dsp/internal/audiotest"
 )
 
 // noisePower returns one frame of exponentially distributed bin powers with
@@ -26,12 +29,10 @@ func TestMCRAConvergesAndTracksSteps(t *testing.T) {
 	}
 	m := newMCRA(bins, window)
 	p := make([]float32, bins)
-	// A cold MCRA start needs about three windows to fully settle: the
-	// two-buffer minimum takes up to two windows to flush the volatile first
-	// frames out of smin before the presence gate opens reliably, then the
-	// recursive average climbs to the true level. This matches the settling
-	// budget the step phases below use.
-	for range 3 * window {
+	// A cold start settles in the start-up average plus the roughly 60 frames of
+	// the recursive average, well inside the first window. A bin whose minimum
+	// started from an unlucky low frame would still be frozen here.
+	for range window / 2 {
 		noisePower(rng, level, p)
 		m.update(p)
 	}
@@ -50,7 +51,7 @@ func TestMCRAConvergesAndTracksSteps(t *testing.T) {
 			t.Errorf("%s: max |error| %.2f dB > %.1f", what, mx, tolMax)
 		}
 	}
-	checkWithin("stationary", 1.0, 3.0)
+	checkWithin("cold start", 1.0, 3.0)
 
 	// +10 dB step. The gate closes until the two-buffer minimum forgets the old
 	// level, which takes up to 2 windows when the step lands mid-window, then
@@ -105,16 +106,16 @@ func TestMCRAIgnoresToneBurst(t *testing.T) {
 
 func TestMCRAResetAndWindowFrames(t *testing.T) {
 	m := newMCRA(4, 10)
-	if !m.started {
+	for range mcraStartFrames + 3 { // past the start-up, so every field has moved
 		m.update([]float32{1, 1, 1, 1})
 	}
 	m.reset()
-	if m.started || m.count != 0 {
-		t.Error("reset did not clear state")
+	if !reflect.DeepEqual(m, newMCRA(4, 10)) {
+		t.Errorf("tracker after a reset = %+v, want the state of a new one", m)
 	}
-	for _, v := range m.noise {
-		if v != epsPower {
-			t.Errorf("reset noise = %g, want epsPower", v)
+	for k, v := range m.noise { // what newMCRA's own reset must establish
+		if v != epsPower || m.smin[k] != math.MaxFloat32 || m.stmp[k] != math.MaxFloat32 {
+			t.Errorf("bin %d after a reset: noise %g, minima %g and %g", k, v, m.smin[k], m.stmp[k])
 		}
 	}
 	params := ParamsFor(Medium)
@@ -126,15 +127,19 @@ func TestMCRAResetAndWindowFrames(t *testing.T) {
 	if d.tracker.window != 375 {
 		t.Errorf("tracker window = %d frames, want 375 (2 s at hop 256, 48 kHz)", d.tracker.window)
 	}
-	// A NaN frame must not poison the tracker: state stays finite and the
-	// tracker keeps adapting afterwards.
-	m = newMCRA(2, 10)
-	m.update([]float32{1, 1})
-	m.update([]float32{float32(math.NaN()), float32(math.Inf(1))})
-	for range 50 {
-		m.update([]float32{2, 2})
+	// A frame with non-finite bins must not poison the tracker, during the
+	// start-up or after it: state stays finite and the tracker keeps adapting.
+	m = newMCRA(3, 10)
+	bad := []float32{float32(math.NaN()), float32(math.Inf(1)), 1}
+	m.update(bad)
+	for range mcraStartFrames {
+		m.update([]float32{1, 1, 1})
 	}
-	for k := range 2 {
+	m.update(bad)
+	for range 50 {
+		m.update([]float32{2, 2, 2})
+	}
+	for k := range m.s {
 		if !(m.s[k] < math.MaxFloat32) || !(m.smin[k] < math.MaxFloat32) || !(m.noise[k] < math.MaxFloat32) {
 			t.Fatalf("bin %d: non-finite tracker state after a NaN frame", k)
 		}
@@ -144,14 +149,97 @@ func TestMCRAResetAndWindowFrames(t *testing.T) {
 	}
 }
 
+// binGains returns the median over the bins of output over input power in dB, and
+// how far the 99th percentile sits above it. The ratio does not depend on the noise
+// colour. DC and Nyquist and their neighbours are left out.
+func binGains(d *Denoiser, x, y []float32) (median, spread float64) {
+	px, py := make([]float32, d.bins), make([]float32, d.bins)
+	d.meanPower(px, x)
+	d.meanPower(py, y)
+	g := make([]float64, 0, d.bins)
+	for k := 2; k < d.bins-2; k++ {
+		g = append(g, dbRatio(py[k], px[k]))
+	}
+	slices.Sort(g)
+	median = g[len(g)/2]
+	return median, g[len(g)*99/100] - median
+}
+
+// TestAdaptiveStreamReducesStationaryNoise checks the first windows of a cold start
+// as well as the settled tracker. A bin whose estimate froze low passes its noise
+// nearly unattenuated until the minimum has rotated twice (4 s), a horizontal streak
+// in a spectrogram; the total level barely shows it, the spread across bins does.
 func TestAdaptiveStreamReducesStationaryNoise(t *testing.T) {
-	const sr, sigma = 48000, 0.01
-	d, _ := New(Config{SampleRate: sr, Strength: Medium}) // no profile: adaptive
-	x := whiteNoise(6*sr, sigma, 30)
-	y := runStream(t, d, x, []int{4096})
-	// After the tracker has converged (the last 2 s), Medium reduces by at
-	// least 9 dB.
-	if red := rmsDB(x[4*sr:]) - rmsDB(y[4*sr:]); red < 9 {
-		t.Errorf("adaptive Medium reduced white noise by %.1f dB after convergence, want >= 9", red)
+	const sr = 48000
+	for _, tc := range []struct {
+		name    string
+		seed    uint64
+		silence int // leading digital silence, samples; not on the hop grid
+	}{
+		{"cold start", 30, 0},
+		// This seed leaves a streak when the start-up averages 8 frames, enough for a
+		// plain cold start but not for the frames that straddle the end of the silence.
+		{"after digital silence", 179, sr/10 + 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := whiteNoise(tc.silence+6*sr, 0.01, tc.seed)
+			clear(x[:tc.silence])
+			d := mustDenoiser(t, Config{SampleRate: sr, Strength: Medium}) // no profile: adaptive
+			y := runStream(t, d, x, []int{4096})
+			audiotest.AssertFinite(t, "output", y)
+			x, y = x[tc.silence:], y[tc.silence:]
+			for _, span := range [][2]int{{sr / 2, 4 * sr}, {4 * sr, 6 * sr}} {
+				median, spread := binGains(d, x[span[0]:span[1]], y[span[0]:span[1]])
+				if median > -9 {
+					t.Errorf("samples %d-%d: median bin changed by %.1f dB, want <= -9", span[0], span[1], median)
+				}
+				if spread > 3.5 {
+					t.Errorf("samples %d-%d: the 99th percentile bin sits %.1f dB above the median, want <= 3.5", span[0], span[1], spread)
+				}
+			}
+		})
+	}
+}
+
+// TestAdaptiveStreamKeepsCallAtStart bounds what a call sounding from the first
+// sample of a short clip loses while the start-up averages it into the noise. The
+// bound is what limits mcraStartFrames from above.
+func TestAdaptiveStreamKeepsCallAtStart(t *testing.T) {
+	const sr, n = 48000, 48000 * 15 / 100
+	x := whiteNoise(3*sr/2, 0.001, 77)
+	for i := range n { // 3 to 5 kHz sweep over 0.15 s, 28 dB above the noise
+		u := float64(i) / n
+		phase := 2 * math.Pi * (3000 + 1000*u) * float64(i) / sr
+		x[i] += float32(0.05 * math.Sin(math.Pi*u) * math.Sin(phase))
+	}
+	y, err := DenoiseWithProfile(x, nil, Config{SampleRate: sr, Strength: LightMedium})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audiotest.AssertFinite(t, "output", y)
+	if loss := rmsDB(x[:n]) - rmsDB(y[:n]); loss > 3.5 {
+		t.Errorf("a call at the start of the clip lost %.1f dB, want <= 3.5", loss)
+	}
+}
+
+// TestAdaptiveStreamKeepsCallsBetweenSilence feeds audio that a noise gate has cut to
+// digital silence between calls. Past the start-up that silence must reach the
+// tracker: skipping it would leave only the calls to learn from, and every one would
+// be attenuated as noise. The first call is taken for noise, as at any cold start.
+func TestAdaptiveStreamKeepsCallsBetweenSilence(t *testing.T) {
+	const sr, n = 48000, 48000 / 4
+	x := make([]float32, 5*sr)
+	for at := sr / 2; at < len(x); at += sr {
+		toneAt(x, sr, at, at+n, 1500, 0.05)
+	}
+	y, err := DenoiseWithProfile(x, nil, Config{SampleRate: sr, Strength: Medium})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audiotest.AssertFinite(t, "output", y)
+	for at := 3 * sr / 2; at < len(x); at += sr {
+		if loss := rmsDB(x[at:at+n]) - rmsDB(y[at:at+n]); loss > 0.5 {
+			t.Errorf("the call at sample %d lost %.1f dB, want <= 0.5", at, loss)
+		}
 	}
 }
