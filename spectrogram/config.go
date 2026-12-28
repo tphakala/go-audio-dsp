@@ -177,7 +177,7 @@ func binRange(sampleRate, frameSize, numBins int, minHz, maxHz float64) (lo, hi 
 	return lo, hi, nil
 }
 
-// scaler maps a frame's magnitude-squared power (length NumBins, Analyzer-owned)
+// scaler maps a frame's magnitude-squared power (at least hi bins, Analyzer-owned)
 // to one output column over the selected bin sub-range [lo, hi), in the
 // configured scale. It is shared by the whole-clip and streaming engines, so
 // both produce identical columns. Fit uses only the DB path.
@@ -283,11 +283,14 @@ func buildEngine(cfg Config) (*stft.Analyzer, scaler, error) {
 	if err != nil {
 		return nil, scaler{}, err
 	}
+	// apply reads nothing at or above hi, so the analyzer need not compute it. This
+	// cannot fail: binRange returns 1 <= hi <= NumBins.
+	_ = a.LimitBins(sc.hi)
 	return a, sc, nil
 }
 
 // apply writes one output column into dst (length sc.bins()) from a frame's
-// magnitude-squared power (length NumBins, so power[lo:hi] is the selected
+// magnitude-squared power (at least hi bins, of which power[lo:hi] is the selected
 // sub-range). dst and power must not alias. Every stage runs through simd, with
 // scalar fallbacks under SIMD_DISABLE=all.
 func (sc *scaler) apply(dst, power []float32) {
