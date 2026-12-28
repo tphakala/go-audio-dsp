@@ -225,7 +225,8 @@ func TestAdaptiveStreamKeepsCallAtStart(t *testing.T) {
 // TestAdaptiveStreamKeepsCallsBetweenSilence feeds audio that a noise gate has cut to
 // digital silence between calls. Past the start-up that silence must reach the
 // tracker: skipping it would leave only the calls to learn from, and every one would
-// be attenuated as noise. The first call is taken for noise, as at any cold start.
+// be attenuated as noise. The first call is taken for noise: it fills the
+// start-up.
 func TestAdaptiveStreamKeepsCallsBetweenSilence(t *testing.T) {
 	const sr, n = 48000, 48000 / 4
 	x := make([]float32, 5*sr)

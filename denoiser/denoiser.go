@@ -32,8 +32,9 @@ type Denoiser struct {
 // New returns a Denoiser for cfg. Until SetNoiseProfile is called the noise
 // estimate is adaptive: a minima-controlled tracker that starts from the average
 // of its first 12 frames that are not digital silence (about 80 ms at the default
-// frame size) and follows the noise from there. A sound that fills those frames is
-// taken for noise.
+// frame and hop size) and follows the noise from there. A sound present in any of
+// those frames is averaged into the estimate and can be attenuated as noise, and so
+// can later sounds in the same band until the estimate has fallen again.
 func New(cfg Config) (*Denoiser, error) {
 	rc, p, err := cfg.resolve()
 	if err != nil {

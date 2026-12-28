@@ -63,8 +63,9 @@ type Params struct {
 	Estimator Estimator
 	// TrackWindowSec is the adaptive tracker's minimum-search window in
 	// seconds; sustained tones shorter than this are not absorbed into the
-	// noise estimate unless they already sound when the tracker starts. After a
-	// rise in the noise level the estimate begins to follow within two windows.
+	// noise estimate unless they sound during any of the frames the tracker
+	// averages first (see New). After a rise in the noise level the estimate
+	// begins to follow within two windows.
 	TrackWindowSec float32
 }
 

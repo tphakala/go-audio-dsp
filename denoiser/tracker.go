@@ -102,6 +102,8 @@ func (m *mcra) update(power []float32) {
 // with the start-up: where a noise gate has cut the audio between calls to digital
 // silence, skipping that silence for the whole stream would leave the tracker
 // nothing but calls to learn from, and the denoiser would attenuate every one.
+// Until the start-up ends, a call too short to fill it leaves the rest of it to the
+// next call.
 func (m *mcra) startUp(power []float32) {
 	if silent(power) {
 		return
