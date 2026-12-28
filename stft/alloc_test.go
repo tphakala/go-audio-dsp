@@ -183,9 +183,10 @@ func TestEdgeAnalyzerHopSwapZeroAlloc(t *testing.T) {
 // A Dolph-Chebyshev analyzer whose windows all come from the shared cache still
 // evaluates the ones past the per-kind cap (32) inside Feed or Finish, which must
 // not allocate: Reset builds the plan and scratch ahead of them. The cache is
-// warmed by a first analyzer, so a later one allocates nothing in Feed and Finish
-// whatever its own Reset did. Each run gets its own fresh analyzer, because the
-// AllocsPerRun warm-up call would hide a first-call allocation of a shared one.
+// warmed by a first analyzer, so a later one evaluates no other window, and would
+// allocate the plan in Feed or Finish if its own Reset had not built it. Each run
+// gets its own fresh analyzer, because the AllocsPerRun warm-up call would hide a
+// first-call allocation of a shared one.
 func TestEdgeAnalyzerPastCapFeedAndFinishDoNotAllocateWhenCached(t *testing.T) {
 	shape := WindowShape{Family: ShapeDolphChebyshev, AttenuationDB: 106.5}
 	cases := []struct {
