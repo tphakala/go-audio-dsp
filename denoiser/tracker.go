@@ -95,7 +95,8 @@ func (m *mcra) update(power []float32) {
 
 // startUp feeds one of the first mcraStartFrames frames: the smoothed power and
 // the noise estimate are the running mean so far. The minima stay unset, so the
-// search begins at the settled mean and not at the lowest value on the way there.
+// search begins with the first value smoothed from the settled mean and not at the
+// lowest value on the way there.
 //
 // A frame of digital silence is skipped. It says nothing about the noise that
 // follows, and a minimum of zero would shut the gate on every bin. The skip ends
