@@ -261,9 +261,9 @@ const dotProductMinWidth = 16
 type projector struct {
 	fb       *Filterbank
 	input    Input
-	src      []float32 // per-bin source scratch, len NumBins, for InputMagnitude (sqrt) and InputReal (real parts)
+	src      []float32 // per-bin source scratch, len hi, for InputMagnitude (sqrt) and InputReal (real parts)
 	im       []float32 // imaginary parts thrown away by the real-part deinterleave, len hi-lo, InputReal only
-	lo, hi   int       // union of nonempty row spans: the sub-range of src that is filled; hi also limits the analyzer
+	lo, hi   int       // union of nonempty row spans: the sub-range of src that is filled
 	log      Log
 	offset   float32 // LogOffset cast once
 	floor    float32 // LogFloor cast once
@@ -403,7 +403,7 @@ func buildEngine(cfg Config) (*stft.Analyzer, projector, error) {
 	lo, hi := fb.activeRange()
 	// No row reads a bin at or above hi, so the analyzer need not compute it. An
 	// all-empty bank reads none (hi 0), and LimitBins needs at least one. It cannot
-	// fail: hi is at most NumBins, checked above.
+	// fail: a bank of either kind has the analyzer's NumBins here, and hi is within it.
 	_ = a.LimitBins(max(hi, 1))
 	pr := projector{
 		fb:       fb,
@@ -417,7 +417,7 @@ func buildEngine(cfg Config) (*stft.Analyzer, projector, error) {
 		abs:      cfg.Log == PowerLaw && cfg.Input == InputReal,
 	}
 	if cfg.Input == InputMagnitude || cfg.Input == InputReal {
-		pr.src = make([]float32, a.NumBins())
+		pr.src = make([]float32, hi)
 	}
 	if cfg.Input == InputReal {
 		pr.im = make([]float32, hi-lo)

@@ -59,20 +59,20 @@ func (a *Analyzer) HopSize() int { return a.hop }
 // NumBins returns FrameSize/2 + 1, the Hermitian half-spectrum length.
 func (a *Analyzer) NumBins() int { return a.p.NumBins() }
 
-// LimitBins makes Feed and FeedSpectrum compute and hand out only the first bins
-// bins of every frame, bit-identical to the same bins of the full row. It saves
-// time for a consumer that reads only a low band. bins must be in [1, NumBins()];
-// any other value returns an error wrapping ErrInvalidConfig and changes nothing.
+// LimitBins makes Feed and FeedSpectrum compute and hand out only the first n bins
+// of every frame, bit-identical to the same bins of the full row. It saves time
+// for a consumer that reads only a low band. n must be in [1, NumBins()]; any
+// other value returns an error wrapping ErrInvalidConfig and changes nothing.
 // The default is the full row, which LimitBins(NumBins()) restores. The limit
 // applies from the next frame that completes, survives Reset and does not change
 // NumBins. Do not limit an Analyzer whose spectrum is resynthesized: Inverse and
 // Synthesizer.Add take the missing bins as zero, which low-passes the frame.
-func (a *Analyzer) LimitBins(bins int) error {
-	if bins < 1 || bins > a.NumBins() {
-		return fmt.Errorf("%w: LimitBins must be in [1, NumBins=%d], got %d", ErrInvalidConfig, a.NumBins(), bins)
+func (a *Analyzer) LimitBins(n int) error {
+	if n < 1 || n > a.NumBins() {
+		return fmt.Errorf("%w: LimitBins must be in [1, NumBins=%d], got %d", ErrInvalidConfig, a.NumBins(), n)
 	}
-	a.spec = a.spec[:bins]
-	a.power = a.power[:bins]
+	a.spec = a.spec[:n]
+	a.power = a.power[:n]
 	return nil
 }
 
@@ -168,9 +168,8 @@ func (a *Analyzer) slide() {
 // real time samples, writing into dst and returning the count. It is the inverse
 // of the transform Feed runs (spec scaled by 1/FrameSize), so a consumer can
 // modify the spec handed to onFrame and resynthesize the frame. Bins past
-// len(spec) count as zero, so a spectrum shortened by LimitBins comes back
-// low-passed. Allocation-free; it reuses the plan scratch, so it must not run
-// concurrently with Feed on the same Analyzer.
+// len(spec) count as zero. Allocation-free; it reuses the plan scratch, so it must
+// not run concurrently with Feed on the same Analyzer.
 func (a *Analyzer) Inverse(dst []float32, spec []complex64) int {
 	return a.p.IRFFT(dst, spec)
 }
