@@ -111,6 +111,12 @@ allocation. The streaming path is `NoPad`; a consumer that wants a centered star
 feeds its own leading zeros. `NumFrames` matches `stft.Plan.NumFrames` for every
 mode.
 
+librosa pads with zeros by default when `center=True`, so a front end that passes
+a whole recording to `librosa.feature.melspectrogram` without a `pad_mode` needs
+`PadZero`. The BSG-BAT reference code (384 kHz, FFT 1024, hop 768, 128 mels) is
+one: `PadReflect` changes its first and last frames. A caller that streams, or
+cuts its own windows from a longer signal, uses `NoPad`.
+
 ## Frame-parallel extraction
 
 Under `NoPad`, frame `f` depends only on `signal[f*HopSize : f*HopSize+FrameSize]`
@@ -132,6 +138,8 @@ the pattern and checks it against the serial result.
   the real part), offset, floor and log or power (`Abs`, `Pow`) stages are `simd`
   kernels, so the package builds and runs under `SIMD_DISABLE=all` (pure-Go
   fallback) with no CGo and no assembly of its own.
+- Only the bins up to the highest one the filterbank reads are computed, so a
+  lower `MaxHz` costs less.
 - Within one build, a streamed column equals the whole-clip `NoPad` column bit
   for bit. Across build targets and SIMD tiers the values are tolerance-stable,
   not bit-stable, like `stft` and `spectrogram`.

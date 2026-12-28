@@ -12,8 +12,11 @@
 //     chunks and runs a callback for each frame that completes, handing it the
 //     frame's complex spectrum (which the callback may modify in place) and its
 //     power; FeedSpectrum is the same without the power pass, for consumers that
-//     read only the spectrum. Inverse transforms a spectrum back to time samples, so a synthesis
-//     consumer can filter in the frequency domain and resynthesize.
+//     read only the spectrum. LimitBins cuts both to their first bins for a
+//     consumer that reads only a low band; the default is the full spectrum, which
+//     Inverse and a Synthesizer need. Inverse transforms a spectrum back to time
+//     samples, so a synthesis consumer can filter in the frequency domain and
+//     resynthesize.
 //     Streaming is always NoPad; feed leading zeros for a centered or delayed
 //     start.
 //   - Synthesizer (NewSynthesizer) is the overlap-add counterpart of an

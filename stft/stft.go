@@ -84,9 +84,10 @@ func (p *Plan) NumFrames(signalLen int, pad PadMode) int {
 // Spectrum writes one Hermitian half-spectrum (NumBins complex64 values) per
 // frame of signal into dst under pad, and returns the number of frames written
 // (min of len(dst) and NumFrames). Per frame it writes min(len(dst[f]), NumBins)
-// bins. Allocation-free; dst rows must not overlap signal. The output is
-// tolerance-stable, not bit-stable, across build targets and row lengths: compare
-// to a tolerance, not bit for bit. The DC and Nyquist bins are exactly real.
+// bins; a shorter row holds the first bins of the full one, bit for bit.
+// Allocation-free; dst rows must not overlap signal. The output is
+// tolerance-stable, not bit-stable, across build targets: compare to a tolerance,
+// not bit for bit. The DC and Nyquist bins are exactly real.
 func (p *Plan) Spectrum(dst [][]complex64, signal []float32, pad PadMode) int {
 	return p.p.STFT(dst, signal, p.window, p.hop, pad.simd())
 }
