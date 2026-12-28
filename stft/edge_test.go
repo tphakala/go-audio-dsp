@@ -1287,9 +1287,9 @@ func TestEdgeDolphPlanIsLazy(t *testing.T) {
 
 // TestEdgeLimitBins walks one analyzer through a sequence of limits: under each,
 // Feed and Finish hand out exactly the first bins of the full row, bit for bit, with
-// no capacity behind them. The limit survives Reset and a rejected call, never
-// changes NumBins, and NumBins restores the full row. Set mid-stream, it applies
-// from the next frame.
+// no capacity behind them. The limit survives Reset, Finish and a rejected call,
+// never changes NumBins, and NumBins restores the full row. Set mid-stream, it
+// applies from the next frame.
 func TestEdgeLimitBins(t *testing.T) {
 	const hop = 100
 	sig := noiseSignal(1000, 3)
@@ -1311,11 +1311,13 @@ func TestEdgeLimitBins(t *testing.T) {
 			isInvalid(t, a.LimitBins(bad), fmt.Sprintf("LimitBins(%d)", bad))
 		}
 		sameInt(t, a.NumBins(), full, "NumBins under a limit")
-		noErr(t, a.Reset(hop))
-		frames = 0
-		a.Feed(sig, check)
-		a.Finish(check)
-		sameInt(t, frames, len(want), "frames under a limit")
+		for range 2 { // the second stream runs after a Finish under the same limit
+			noErr(t, a.Reset(hop))
+			frames = 0
+			a.Feed(sig, check)
+			a.Finish(check)
+			sameInt(t, frames, len(want), "frames under a limit")
+		}
 	}
 
 	noErr(t, a.Reset(hop))
