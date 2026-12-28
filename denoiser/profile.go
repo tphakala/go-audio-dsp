@@ -106,8 +106,9 @@ func (d *Denoiser) NoiseProfileFromSamples(noise []float32) (*NoiseProfile, erro
 
 // SetNoiseProfile fixes the noise estimate for the stream to p; it takes
 // effect from the next frame and survives Flush and Reset. Passing nil
-// returns to adaptive tracking. A profile built for another FrameSize is
-// rejected with ErrProfileMismatch.
+// returns to adaptive tracking, which starts from a fresh estimate as
+// described at New. A profile built for another FrameSize is rejected with
+// ErrProfileMismatch.
 func (d *Denoiser) SetNoiseProfile(p *NoiseProfile) error {
 	if p == nil {
 		d.profile = nil

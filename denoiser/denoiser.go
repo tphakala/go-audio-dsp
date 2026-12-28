@@ -32,7 +32,8 @@ type Denoiser struct {
 // New returns a Denoiser for cfg. Until SetNoiseProfile is called the noise
 // estimate is adaptive: a minima-controlled tracker that starts from the average
 // of its first 12 frames that are not digital silence (about 80 ms at 48 kHz with
-// the default frame and hop size) and follows the noise from there. A sound present
+// the default frame and hop size; a hop below FrameSize/4 averages more frames over
+// about the same time) and follows the noise from there. A sound present
 // in any of those frames is averaged into the estimate and can be attenuated as
 // noise, and so can later sounds in the same band until the estimate has fallen
 // again.
@@ -80,10 +81,10 @@ func New(cfg Config) (*Denoiser, error) {
 }
 
 // initNoiseSource points the noise slot at the adaptive tracker (the default
-// until SetNoiseProfile is called with a profile).
+// until SetNoiseProfile is called with a profile) and starts the tracker afresh.
 func (d *Denoiser) initNoiseSource() {
 	if d.tracker == nil {
-		d.tracker = newMCRA(d.bins, dspshared.TrackWindowFrames(d.params.TrackWindowSec, d.sampleRate, d.hop))
+		d.tracker = newMCRA(d.bins, dspshared.TrackWindowFrames(d.params.TrackWindowSec, d.sampleRate, d.hop), d.ovl)
 	}
 	d.tracker.reset()
 	d.noise = d.tracker.noise

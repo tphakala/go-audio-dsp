@@ -43,7 +43,8 @@ func (g *Gate) LearnNoise(samples []float32) error {
 // power must have FrameSize/2+1 values in the same scale NoiseFloor returns
 // (|RFFT(hann*x)|^2), else ErrFloorMismatch. Because that scale matches the parent
 // denoiser's NoiseProfile.Spectrum(), a caller can share one measurement across
-// both methods. Passing nil returns to blind tracking.
+// both methods. Passing nil returns to blind tracking, which warms up again as
+// described at New.
 func (g *Gate) SetNoiseFloor(power []float32) error {
 	if power == nil {
 		g.initNoiseSource() // back to blind tracking: reset the tracker, repoint noise

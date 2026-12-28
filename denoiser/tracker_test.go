@@ -27,7 +27,7 @@ func TestMCRAConvergesAndTracksSteps(t *testing.T) {
 	for k := range level {
 		level[k] = 1e-4 * (1 + float32(k)/16)
 	}
-	m := newMCRA(bins, window)
+	m := newMCRA(bins, window, mcraOverlap)
 	p := make([]float32, bins)
 	// A cold start settles in the start-up average plus the roughly 60 frames of
 	// the recursive average, well inside the first window. A bin whose minimum
@@ -83,7 +83,7 @@ func TestMCRAIgnoresToneBurst(t *testing.T) {
 	for k := range level {
 		level[k] = 1e-4
 	}
-	m := newMCRA(bins, window)
+	m := newMCRA(bins, window, mcraOverlap)
 	p := make([]float32, bins)
 	for range 2 * window {
 		noisePower(rng, level, p)
@@ -104,13 +104,63 @@ func TestMCRAIgnoresToneBurst(t *testing.T) {
 	}
 }
 
+// TestMCRAFollowsInTimeNotFrames checks that the start-up and the recursive average
+// span the same length of audio at every overlap from mcraOverlap up: a level step
+// halfway through the start-up leaves the same estimate after the same time. Below
+// mcraOverlap the tracker keeps the constants of mcraOverlap.
+func TestMCRAFollowsInTimeNotFrames(t *testing.T) {
+	estimate := func(overlap int) float32 {
+		m := newMCRA(1, 1000, overlap)
+		for range 6 * overlap / mcraOverlap { // half of the start-up
+			m.update([]float32{1})
+		}
+		for range 26 * overlap / mcraOverlap { // the other half, then the recursive average
+			m.update([]float32{3})
+		}
+		return m.noise[0]
+	}
+	want := estimate(mcraOverlap)
+	for _, overlap := range []int{2 * mcraOverlap, 8 * mcraOverlap} {
+		if got := estimate(overlap); math.Abs(dbRatio(got, want)) > 0.05 {
+			t.Errorf("overlap %d: estimate %g after the same time, want %g as at overlap %d", overlap, got, want, mcraOverlap)
+		}
+	}
+	if got, want := newMCRA(4, 10, 2), newMCRA(4, 10, mcraOverlap); !reflect.DeepEqual(got, want) {
+		t.Errorf("tracker at overlap 2 = %+v, want that of overlap %d, %+v", got, mcraOverlap, want)
+	}
+}
+
+// TestSetNoiseProfileNilStartsCold checks that clearing a profile starts the
+// adaptive estimate afresh. The tracker does not run while a profile is set, so it
+// would otherwise resume from the quiet noise it saw before, and the 20 dB louder
+// noise that follows would pass as signal until the window minimum had rotated.
+func TestSetNoiseProfileNilStartsCold(t *testing.T) {
+	const sr = 48000
+	d := mustDenoiser(t, Config{SampleRate: sr})
+	quiet, loud := whiteNoise(sr, 0.001, 1), whiteNoise(sr, 0.01, 2)
+	y, err := d.Process(quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.LearnNoise(quiet); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetNoiseProfile(nil); err != nil {
+		t.Fatal(err)
+	}
+	y = append(y, runStream(t, d, loud, []int{4096})...)[sr:]
+	if median, _ := binGains(d, loud[sr/10:], y[sr/10:]); median > -9 {
+		t.Errorf("median bin changed by %.1f dB, want <= -9", median)
+	}
+}
+
 func TestMCRAResetAndWindowFrames(t *testing.T) {
-	m := newMCRA(4, 10)
+	m := newMCRA(4, 10, mcraOverlap)
 	for range mcraStartFrames + 3 { // past the start-up, so every field has moved
 		m.update([]float32{1, 1, 1, 1})
 	}
 	m.reset()
-	if !reflect.DeepEqual(m, newMCRA(4, 10)) {
+	if !reflect.DeepEqual(m, newMCRA(4, 10, mcraOverlap)) {
 		t.Errorf("tracker after a reset = %+v, want the state of a new one", m)
 	}
 	for k, v := range m.noise { // what newMCRA's own reset must establish
@@ -129,7 +179,7 @@ func TestMCRAResetAndWindowFrames(t *testing.T) {
 	}
 	// A frame with non-finite bins must not poison the tracker, during the
 	// start-up or after it: state stays finite and the tracker keeps adapting.
-	m = newMCRA(3, 10)
+	m = newMCRA(3, 10, mcraOverlap)
 	bad := []float32{float32(math.NaN()), float32(math.Inf(1)), 1}
 	m.update(bad)
 	for range mcraStartFrames {
@@ -175,16 +225,20 @@ func TestAdaptiveStreamReducesStationaryNoise(t *testing.T) {
 		name    string
 		seed    uint64
 		silence int // leading digital silence, samples; not on the hop grid
+		hop     int // 0 is the default, FrameSize/4
 	}{
-		{"cold start", 30, 0},
+		{"cold start", 30, 0, 0},
+		// With its constants per frame, the tracker settles so low here that the median
+		// bin loses only 4 dB, for the whole stream.
+		{"small hop", 30, 0, 64},
 		// This seed leaves a streak when the start-up averages 8 frames, enough for a
 		// plain cold start but not for the frames that straddle the end of the silence.
-		{"after digital silence", 179, sr/10 + 60},
+		{"after digital silence", 179, sr/10 + 60, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			x := whiteNoise(tc.silence+6*sr, 0.01, tc.seed)
 			clear(x[:tc.silence])
-			d := mustDenoiser(t, Config{SampleRate: sr, Strength: Medium}) // no profile: adaptive
+			d := mustDenoiser(t, Config{SampleRate: sr, HopSize: tc.hop, Strength: Medium}) // no profile: adaptive
 			y := runStream(t, d, x, []int{4096})
 			audiotest.AssertFinite(t, "output", y)
 			x, y = x[tc.silence:], y[tc.silence:]
