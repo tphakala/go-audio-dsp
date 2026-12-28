@@ -18,7 +18,7 @@ const (
 	// (librosa center=True, pad_mode="constant").
 	PadZero
 	// PadReflect centers each frame with FrameSize/2 reflect padding per side
-	// (numpy "reflect" semantics; librosa's pre-0.8.0 default).
+	// (numpy "reflect" semantics; librosa's default before 0.9.0).
 	PadReflect
 )
 
