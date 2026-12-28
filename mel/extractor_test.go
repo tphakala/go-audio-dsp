@@ -649,6 +649,45 @@ func TestExtractorRealPowerLawHandDerived(t *testing.T) {
 	}
 }
 
+// TestExtractorBanksReadingFewBins projects banks that read no bin or a single one,
+// where the analyzer row and the projector's scratch are at their shortest. Each
+// must give what the same row gives next to a row on the last bin, which makes the
+// whole spectrum available.
+func TestExtractorBanksReadingFewBins(t *testing.T) {
+	lastBin := []float32{0, 0, 0, 0, 1}
+	sig := []float32{1, 2, 3, -1, 2, 5, 1, -3}
+	rows := map[string][]float32{
+		"no bin": {0, 0, 0, 0, 0},
+		"bin 0":  {1, 0, 0, 0, 0},
+		"bin 1":  {0, 1, 0, 0, 0},
+	}
+	for name, row := range rows {
+		for _, input := range []Input{InputPower, InputMagnitude, InputReal} {
+			t.Run(name+"/"+input.String(), func(t *testing.T) {
+				firstMel := func(bank ...[]float32) float32 {
+					fb, err := FilterbankFromRows(bank)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ex, err := New(Config{SampleRate: 8, FrameSize: 8, Filterbank: fb, Input: input})
+					if err != nil {
+						t.Fatal(err)
+					}
+					m := ex.Compute(sig, stft.NoPad)
+					return m.At(0, 0)
+				}
+				got, want := firstMel(row), firstMel(row, lastBin)
+				if got != want {
+					t.Errorf("got %g, want %g", got, want)
+				}
+				if (got == 0) != (name == "no bin") {
+					t.Errorf("got %g: only the row without a bin may project to 0", got)
+				}
+			})
+		}
+	}
+}
+
 // TestExtractorAgainstLibrosaGolden pins the whole BSG-BAT front end (framing,
 // window, FFT, filterbank, log) against librosa 0.11.0, which the model's reference
 // code calls with the default center=True and zero padding. The other tests compare
