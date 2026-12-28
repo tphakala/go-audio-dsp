@@ -173,10 +173,11 @@ func melTestConfigs(t *testing.T) map[string]Config {
 	}
 }
 
-// TestExtractorAgainstPlanReference validates Compute against an independent
-// stft.Plan.PowerInto power reference projected through the filterbank in float64,
-// for every config, over all three pad modes. The Analyzer path (RFFT+AbsSq) and
-// the Plan path (fused RealFFTPower) agree to tolerance, not bit for bit.
+// TestExtractorAgainstPlanReference validates the framing, padding, projection and
+// compression of Compute against stft.Plan.PowerInto projected through the filterbank
+// in float64, for every config, over all three pad modes. Both sides run the same
+// power kernel, so an error in the transform itself does not show here;
+// TestExtractorAgainstLibrosaGolden covers that.
 func TestExtractorAgainstPlanReference(t *testing.T) {
 	sig := toneSig(6000, 48000, []float64{1200, 4300, 9100}, 0.4)
 	for name, cfg := range melTestConfigs(t) {
@@ -234,13 +235,12 @@ func runExtractorCase(t *testing.T, cfg Config, sig []float32, pad stft.PadMode)
 // within a peak-relative tolerance, log values within an absolute tolerance for
 // bands above 40 dB down (floor-dominated bands are only checked for finiteness).
 // The tolerances are cross-tier headroom over the measured worst case: the
-// Analyzer path (RFFT+AbsSq) and the Plan.PowerInto reference (fused RealFFTPower)
-// differ only by rounding order, and the measured worst deviation over these
-// configs is ~9e-8 linear-relative and ~8e-7 log-absolute across both the amd64
-// AVX+FMA and the SIMD_DISABLE=all pure-Go tiers. These tolerances keep roughly
-// 100x margin (ample for arm64 NEON too) while still catching a sub-1e-5
-// projection regression; the within-tier batch-versus-stream test is the exact
-// guard.
+// extractor projects in float32 and the reference in float64, and the worst
+// deviation over these configs is ~9e-8 linear-relative and ~8e-7 log-absolute
+// across both the amd64 AVX+FMA and the SIMD_DISABLE=all pure-Go tiers. These
+// tolerances keep roughly 100x margin (ample for arm64 NEON too) while still
+// catching a sub-1e-5 projection regression; the within-tier batch-versus-stream
+// test is the exact guard.
 const (
 	linTol = 1e-5 // peak-relative, linear mel energies
 	logTol = 1e-4 // absolute, log units

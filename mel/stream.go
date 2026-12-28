@@ -7,7 +7,8 @@ import "github.com/tphakala/go-audio-dsp/stft"
 // mel column per completed frame. It carries one frame of state, so memory is
 // bounded regardless of stream length. It shares its projection stage with
 // Extractor, so a streamed column equals the whole-clip column (NoPad) at the same
-// frame offset bit for bit. Not safe for concurrent use; build one per stream and
+// frame offset bit for bit. An onColumn callback must not call Reset or Feed on the
+// source that called it. Not safe for concurrent use; build one per stream and
 // reuse it with Reset.
 type ColumnSource struct {
 	an     *stft.Analyzer
@@ -65,7 +66,7 @@ func (s *ColumnSource) Feed(src []float32, onColumn func(col []float32, centerSa
 		})
 		return
 	}
-	s.an.Feed(src, func(_ []complex64, power []float32) {
+	s.an.FeedPower(src, func(power []float32) {
 		s.pr.fromPower(s.col, power)
 		s.emit(onColumn)
 	})

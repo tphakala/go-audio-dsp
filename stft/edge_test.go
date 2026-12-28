@@ -1284,3 +1284,46 @@ func TestEdgeDolphPlanIsLazy(t *testing.T) {
 		t.Fatal("Hann analyzer built a Dolph plan")
 	}
 }
+
+// TestEdgeLimitBins walks one analyzer through a sequence of limits: under each,
+// Feed and Finish hand out exactly the first bins of the full row, bit for bit, with
+// no capacity behind them. The limit survives Reset and a rejected call, never
+// changes NumBins, and NumBins restores the full row. Set mid-stream, it applies
+// from the next frame.
+func TestEdgeLimitBins(t *testing.T) {
+	const hop = 100
+	sig := noiseSignal(1000, 3)
+	a := newEdge(t, 256, dolphShape(86.4))
+	full := a.NumBins()
+	want, err := runEdge(a, hop, sig)
+	noErr(t, err)
+
+	limit, frames := full, 0
+	check := func(power []float32) {
+		if !slices.Equal(power, want[frames][:limit]) || cap(power) != limit {
+			t.Fatalf("limit %d: frame %d is not exactly the first %d bins of the full row", limit, frames, limit)
+		}
+		frames++
+	}
+	for _, limit = range []int{77, 1, full} {
+		noErr(t, a.LimitBins(limit))
+		for _, bad := range []int{0, full + 1} {
+			isInvalid(t, a.LimitBins(bad), fmt.Sprintf("LimitBins(%d)", bad))
+		}
+		sameInt(t, a.NumBins(), full, "NumBins under a limit")
+		noErr(t, a.Reset(hop))
+		frames = 0
+		a.Feed(sig, check)
+		a.Finish(check)
+		sameInt(t, frames, len(want), "frames under a limit")
+	}
+
+	noErr(t, a.Reset(hop))
+	frames = 0
+	a.Feed(sig[:500], check)
+	limit = 5
+	noErr(t, a.LimitBins(limit))
+	a.Feed(sig[500:], check)
+	a.Finish(check)
+	sameInt(t, frames, len(want), "frames with a limit set mid-stream")
+}

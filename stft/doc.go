@@ -11,11 +11,10 @@
 //   - Analyzer (NewAnalyzer) is the streaming transform. Feed pushes arbitrary
 //     chunks and runs a callback for each frame that completes, handing it the
 //     frame's complex spectrum (which the callback may modify in place) and its
-//     power; FeedSpectrum is the same without the power pass, for consumers that
-//     read only the spectrum. LimitBins cuts both to their first bins for a
-//     consumer that reads only a low band. Inverse transforms a spectrum back to
-//     time samples, so a synthesis consumer can filter in the frequency domain and
-//     resynthesize.
+//     power; FeedSpectrum and FeedPower hand out only one of the two and cost
+//     less. LimitBins cuts the rows to their first bins for a consumer that reads
+//     only a low band. Inverse transforms a spectrum back to time samples, so a
+//     synthesis consumer can filter in the frequency domain and resynthesize.
 //     Streaming is always NoPad; feed leading zeros for a centered or delayed
 //     start.
 //   - Synthesizer (NewSynthesizer) is the overlap-add counterpart of an
@@ -29,7 +28,7 @@
 //     blocks, drain zeros added by Finish, an edge-adapted symmetric window on every
 //     frame that includes padding, and a per-frame amplitude factor so a full-scale
 //     sinusoid centred on a bin away from DC and Nyquist reads close to power 1.
-//     WindowShape selects the Hann or
+//     LimitBins works as on Analyzer. WindowShape selects the Hann or
 //     Dolph-Chebyshev family (centre-normalized, which sets FullWindowSum). Edge
 //     windows are kept in one process-wide cache, keyed per window by frame size,
 //     shape, window length and lead or drain kind, so a geometry any EdgeAnalyzer

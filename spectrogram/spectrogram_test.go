@@ -265,7 +265,7 @@ func TestSubRangeComputesOnlyItsBins(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := 0
-	a.Feed(make([]float32, n), func(_ []complex64, power []float32) { got = len(power) })
+	a.FeedPower(make([]float32, n), func(power []float32) { got = len(power) })
 	if got != hi {
 		t.Errorf("analyzer computes %d bins, want %d", got, hi)
 	}

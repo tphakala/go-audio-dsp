@@ -101,7 +101,7 @@ func (s *Spectrogram) ComputeInto(dst *Matrix, signal []float32) (int, error) {
 
 	s.an.Reset()
 	frame := 0
-	s.an.Feed(signal, func(_ []complex64, power []float32) {
+	s.an.FeedPower(signal, func(power []float32) {
 		s.sc.apply(dst.Data[frame*bins:(frame+1)*bins], power)
 		frame++
 	})

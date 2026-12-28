@@ -38,9 +38,9 @@ type FitConfig struct {
 	// finite and below the effective MaxHz. Fit still transforms the full
 	// FrameSize, so the range selects which rows are kept and does not change
 	// their values, within the tolerance the package documents (a range of fewer
-	// than 8 bins can differ by one ulp on a SIMD tier); the per-bin work outside
-	// the range is skipped. The sox effect has no frequency range; this is an
-	// extension.
+	// than 8 bins can differ by one ulp on a SIMD tier); bins above the range are
+	// not computed, and those below it are dropped. The sox effect has no
+	// frequency range; this is an extension.
 	MinHz, MaxHz float64
 }
 
@@ -79,8 +79,9 @@ func DolphAttenuationDB(dynamicRangeDB, gainDB, adjust float64) float64 {
 // cache (see stft.EdgeAnalyzer for eviction and the cap). Feed and Finish are
 // allocation-free when the callback does not allocate; the only allocations are in
 // construction, when a needed window is not in that cache, and the
-// Dolph-Chebyshev plan described at ComputeInto. One Fit is not
-// safe for concurrent use; separate Fits may run concurrently.
+// Dolph-Chebyshev plan described at ComputeInto. An onColumn callback must not call
+// Reset, Feed, Finish, ComputeInto or Compute on the Fit that called it. One Fit is
+// not safe for concurrent use; separate Fits may run concurrently.
 type Fit struct {
 	an  *stft.EdgeAnalyzer
 	sc  scaler
@@ -133,6 +134,9 @@ func NewFit(cfg FitConfig) (*Fit, error) {
 	if bins := hi - lo; int64(bins)*int64(cfg.Columns) > math.MaxInt32 {
 		return nil, fmt.Errorf("%w: Columns %d with %d bins gives a matrix of more than %d values", ErrInvalidConfig, cfg.Columns, bins, math.MaxInt32)
 	}
+	// Nothing here reads a bin at or above hi, so the analyzer need not compute it.
+	// This cannot fail: binRange returns 1 <= hi <= NumBins.
+	_ = an.LimitBins(hi)
 	sc := newDBScaler(lo, hi, float64(cfg.SampleRate)/float64(cfg.FrameSize), cfg.GainDB)
 	return &Fit{
 		an:  an,
