@@ -88,8 +88,8 @@ type Fit struct {
 	cfg FitConfig
 	n   int
 	// acc sums the power of the frames in the pending block, then holds their mean
-	// while emit converts it. Its length is hi and only [lo, hi) is used, because
-	// scaler.apply reads its input by absolute bin.
+	// while emitBlock converts it. Its length is hi and only [lo, hi) is used,
+	// because scaler.apply reads its input by absolute bin.
 	acc   []float32
 	col   []float32 // output column handed to the callback, length Bins
 	ready bool      // Reset has succeeded at least once
@@ -101,7 +101,7 @@ type Fit struct {
 	useful int64
 
 	// Stream state.
-	count    int   // frames in the pending block
+	count    int   // frames in the pending block, always 0 when BlockSteps is 1
 	emitted  int   // columns emitted
 	consumed int64 // signal samples accepted
 	finished bool
@@ -281,33 +281,45 @@ func (f *Fit) Finish(onColumn func(col []float32, index int)) {
 	}
 	f.an.Finish(func(power []float32) { f.frame(power, onColumn) })
 	if f.count > 0 && f.emitted < f.cfg.Columns {
-		f.emit(onColumn)
+		f.emitBlock(onColumn)
 	}
 }
 
 // frame adds one frame's power to the pending block and emits the column when the
-// block is full. Frames past the column limit are dropped.
+// block is full. With one frame per block the frame is its own mean, so it is
+// converted directly: the same bits without the add, scale and clear passes over
+// acc. Frames past the column limit are dropped.
 func (f *Fit) frame(power []float32, onColumn func(col []float32, index int)) {
 	if f.emitted >= f.cfg.Columns {
+		return
+	}
+	if f.block == 1 {
+		f.emit(power, onColumn)
 		return
 	}
 	lo, hi := f.sc.lo, f.sc.hi
 	simdf32.Add(f.acc[lo:], f.acc[lo:], power[lo:hi])
 	f.count++
 	if f.count == f.block {
-		f.emit(onColumn)
+		f.emitBlock(onColumn)
 	}
 }
 
-// emit converts the pending block's mean power to decibels and hands it out.
-func (f *Fit) emit(onColumn func(col []float32, index int)) {
+// emitBlock emits the mean power of the pending block and starts an empty one.
+func (f *Fit) emitBlock(onColumn func(col []float32, index int)) {
 	acc := f.acc[f.sc.lo:]
 	simdf32.Scale(acc, acc, float32(1/float64(f.count)))
-	f.sc.apply(f.col, f.acc)
-	onColumn(f.col, f.emitted)
-	f.emitted++
+	f.emit(f.acc, onColumn)
 	clear(acc)
 	f.count = 0
+}
+
+// emit converts power, indexed by absolute bin, to decibels and hands it out as
+// the next column.
+func (f *Fit) emit(power []float32, onColumn func(col []float32, index int)) {
+	f.sc.apply(f.col, power)
+	onColumn(f.col, f.emitted)
+	f.emitted++
 }
 
 // resolveSpan applies the default span of ComputeInto and Compute: the signal
