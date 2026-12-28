@@ -236,10 +236,11 @@ func TestAnalyzerFeedSpectrumMatchesFeed(t *testing.T) {
 }
 
 // TestAnalyzerLimitBins walks one analyzer through a sequence of limits: under
-// each, Feed and FeedSpectrum hand out exactly the first bins of the full row, bit
-// for bit, with no capacity behind them. The limit survives Reset and a rejected
-// call, never changes NumBins, and NumBins restores the full row. Set with samples
-// buffered, it applies from the next frame and leaves the framing alone.
+// each, Feed, FeedSpectrum and FeedPower hand out exactly the first bins of the full
+// row, bit for bit, with no capacity behind them. The full row of FeedPower is the
+// one Plan.PowerInto writes. The limit survives Reset and a rejected call, never
+// changes NumBins, and NumBins restores the full row. Set with samples buffered, it
+// applies from the next frame and leaves the framing alone.
 func TestAnalyzerLimitBins(t *testing.T) {
 	const n, hop = 256, 96
 	sig := testSignal(5 * n)
@@ -254,6 +255,13 @@ func TestAnalyzerLimitBins(t *testing.T) {
 		specs = append(specs, slices.Clone(spec))
 		powers = append(powers, slices.Clone(power))
 	})
+
+	plan, err := New(Config{FrameSize: n, HopSize: hop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fused := make([]float32, len(powers)*full)
+	plan.PowerInto(fused, sig, NoPad)
 
 	for _, bins := range []int{77, 1, full} {
 		if err := a.LimitBins(bins); err != nil {
@@ -291,6 +299,17 @@ func TestAnalyzerLimitBins(t *testing.T) {
 		})
 		if frames != len(specs) {
 			t.Fatalf("limit %d: FeedSpectrum gave %d frames, want %d", bins, frames, len(specs))
+		}
+		a.Reset()
+		frames = 0
+		a.FeedPower(sig, func(power []float32) {
+			if !slices.Equal(power, fused[frames*full:][:bins]) || cap(power) != bins {
+				t.Fatalf("limit %d: FeedPower frame %d is not exactly the first %d bins of Plan.PowerInto", bins, frames, bins)
+			}
+			frames++
+		})
+		if frames != len(specs) {
+			t.Fatalf("limit %d: FeedPower gave %d frames, want %d", bins, frames, len(specs))
 		}
 	}
 

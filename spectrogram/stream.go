@@ -7,8 +7,9 @@ import "github.com/tphakala/go-audio-dsp/stft"
 // finished spectrogram column per completed frame. It carries one frame of
 // state, so memory is bounded regardless of stream length. It shares its scale
 // stage with Spectrogram, so a streamed column equals the whole-clip column at
-// the same frame offset bit for bit, for every scale. Not safe for concurrent
-// use; build one per stream and reuse it with Reset.
+// the same frame offset bit for bit, for every scale. An onColumn callback must not
+// call Reset or Feed on the source that called it. Not safe for concurrent use;
+// build one per stream and reuse it with Reset.
 type ColumnSource struct {
 	an     *stft.Analyzer
 	sc     scaler
@@ -56,7 +57,7 @@ func (s *ColumnSource) BinHz(bin int) float64 { return s.sc.binHzOf(bin) }
 // not be nil. Allocation-free in the steady state when onColumn does not allocate
 // or let col escape.
 func (s *ColumnSource) Feed(src []float32, onColumn func(col []float32, centerSample int64)) {
-	s.an.Feed(src, func(_ []complex64, power []float32) {
+	s.an.FeedPower(src, func(power []float32) {
 		s.sc.apply(s.col, power)
 		center := s.frames*int64(s.hop) + int64(s.n/2)
 		onColumn(s.col, center)

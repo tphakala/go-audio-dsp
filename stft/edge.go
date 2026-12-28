@@ -3,8 +3,8 @@ package stft
 import (
 	"fmt"
 	"math"
+	"slices"
 
-	"github.com/tphakala/simd/c64"
 	"github.com/tphakala/simd/f32"
 )
 
@@ -80,7 +80,9 @@ type EdgeConfig struct {
 // Dolph-Chebyshev analyzer allocates its evaluation plan and scratch once, at its
 // first window build or, when Reset sees a geometry that can need a window past
 // the cap (FrameSize/2 > 32*hop), in that Reset, and keeps them, so Feed never
-// allocates them. One analyzer is not safe for concurrent use; distinct
+// allocates them. An onFrame callback must not call Reset, Feed or Finish on the
+// analyzer that called it: the frame in progress is finished after the callback
+// returns. One analyzer is not safe for concurrent use; distinct
 // analyzers may run in different goroutines, because the shared cache is
 // synchronized and its windows are read-only.
 type EdgeAnalyzer struct {
@@ -95,7 +97,6 @@ type EdgeAnalyzer struct {
 	z0    int // lead zeros, ceil((N-S)/2)
 	buf   []float32
 	fill  int // samples in buf, lead zeros included
-	spec  []complex64
 	power []float32
 
 	cache *edgeWindowCache // where edge windows are shared; the package-wide one outside tests
@@ -148,15 +149,13 @@ func newEdgeAnalyzer(cfg EdgeConfig, cache *edgeWindowCache) (*EdgeAnalyzer, err
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
-	bins := p.NumBins()
 	a := &EdgeAnalyzer{
 		p:       p,
 		n:       n,
 		shape:   cfg.Shape,
 		cache:   cache,
 		buf:     make([]float32, n),
-		spec:    make([]complex64, bins),
-		power:   make([]float32, bins),
+		power:   make([]float32, p.NumBins()),
 		work:    make([]float32, n),
 		shape64: make([]float64, n+1),
 		lead:    make([][]float32, 0, edgeCacheWindows),
@@ -179,9 +178,20 @@ func newEdgeAnalyzer(cfg EdgeConfig, cache *edgeWindowCache) (*EdgeAnalyzer, err
 // FrameSize returns the transform size in samples.
 func (a *EdgeAnalyzer) FrameSize() int { return a.n }
 
-// NumBins returns FrameSize/2 + 1, the Hermitian half-spectrum length and the
-// length of the power slice handed to onFrame.
+// NumBins returns FrameSize/2 + 1, the Hermitian half-spectrum length.
 func (a *EdgeAnalyzer) NumBins() int { return a.p.NumBins() }
+
+// LimitBins makes Feed and Finish compute and hand out only the first n bins of
+// every frame, under the contract of Analyzer.LimitBins: n outside [1, NumBins()]
+// returns an error wrapping ErrInvalidConfig and changes nothing, and the default is
+// the full row. The limit survives Reset and Finish.
+func (a *EdgeAnalyzer) LimitBins(n int) error {
+	if n < 1 || n > a.NumBins() {
+		return fmt.Errorf("%w: LimitBins must be in [1, NumBins=%d], got %d", ErrInvalidConfig, a.NumBins(), n)
+	}
+	a.power = a.power[:n]
+	return nil
+}
 
 // HopSize returns the current frame advance in samples (the value Reset chose).
 func (a *EdgeAnalyzer) HopSize() int { return a.hop }
@@ -193,11 +203,10 @@ func (a *EdgeAnalyzer) FullWindowSum() float64 { return a.fullSum }
 
 // Reset starts a new stream with frame advance hop in [1, FrameSize]. A hop of 0
 // selects round(FullWindowSum) clamped to [1, FrameSize]. It keeps the
-// configuration and reuses the windows of the current geometry; any others come
-// from the shared cache, or are built when not cached (see the type
-// documentation). On an invalid hop it
-// returns an error wrapping ErrInvalidConfig and leaves the current stream
-// untouched.
+// configuration and the LimitBins limit, and reuses the windows of the current
+// geometry; any others come from the shared cache, or are built when not cached
+// (see the type documentation). On an invalid hop it returns an error wrapping
+// ErrInvalidConfig and leaves the current stream untouched.
 func (a *EdgeAnalyzer) Reset(hop int) error {
 	if hop == 0 {
 		hop = a.defaultHop
@@ -287,9 +296,10 @@ func (a *EdgeAnalyzer) drainLen(signalLen int64) int {
 }
 
 // Feed pushes src into the stream and calls onFrame with the power spectrum
-// (length NumBins) of every frame that completes. The slice is analyzer-owned and
-// valid only until onFrame returns. A Feed that completes no frame calls onFrame
-// zero times; chunk sizes do not change the result. onFrame must not be nil.
+// (length NumBins, or as long as LimitBins allows) of every frame that completes.
+// The slice is analyzer-owned and valid only until onFrame returns. A Feed that
+// completes no frame calls onFrame zero times; chunk sizes do not change the result.
+// onFrame must not be nil.
 // Allocation-free when onFrame does not allocate or let its argument escape. After
 // Finish it does nothing until Reset.
 func (a *EdgeAnalyzer) Feed(src []float32, onFrame func(power []float32)) {
@@ -378,13 +388,15 @@ func (a *EdgeAnalyzer) flowWindow() []float32 {
 }
 
 // emit transforms the frame in buf with window w and calls onFrame with its power.
-// The simd plan accepts a different window on every call (simd v1.12.0
-// f32/stft.go:628-640, RFFT).
+// The simd plan prepares the window anew on every call, so each frame may bring its
+// own (simd v1.23.0 f32/stft.go, prepareWindow).
 func (a *EdgeAnalyzer) emit(w []float32, onFrame func(power []float32)) {
 	a.win = w
-	a.p.RFFT(a.spec, a.buf, w)
-	c64.AbsSq(a.power, a.spec)
-	onFrame(a.power)
+	// The buffer is a signal of exactly one frame, so this fills one row.
+	a.p.STFTPower([][]float32{a.power}, a.buf, w, a.hop, f32.NoPad)
+	// Clipped, so a callback cannot reslice past the LimitBins limit into bins this
+	// frame did not compute.
+	onFrame(slices.Clip(a.power))
 }
 
 // windowLayout returns how many of the m-point shape's leading points a window

@@ -135,9 +135,8 @@ func (e *Extractor) ComputeInto(dst *Matrix, signal []float32, pad stft.PadMode)
 
 // feed pushes src through the analyzer, writing one column per completed frame
 // into out starting at column frame, and returns the next column index. InputReal
-// needs the complex spectrum and skips the power pass (FeedSpectrum); the other
-// inputs project the power. The callbacks are passed as literals so they do not
-// escape.
+// needs the complex spectrum (FeedSpectrum); the other inputs project the power
+// (FeedPower). The callbacks are passed as literals so they do not escape.
 func (e *Extractor) feed(out, src []float32, frame int) int {
 	mels := e.pr.fb.numMels
 	if e.pr.input == InputReal {
@@ -147,7 +146,7 @@ func (e *Extractor) feed(out, src []float32, frame int) int {
 		})
 		return frame
 	}
-	e.an.Feed(src, func(_ []complex64, power []float32) {
+	e.an.FeedPower(src, func(power []float32) {
 		e.pr.fromPower(out[frame*mels:(frame+1)*mels], power)
 		frame++
 	})

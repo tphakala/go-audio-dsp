@@ -156,12 +156,13 @@ func TestFitLevel(t *testing.T) {
 
 // TestFitFrequencyRange checks that a ranged Fit keeps exactly the rows of the
 // uncapped Fit that lie in [MinHz, MaxHz]: the same values, in a matrix whose
-// stride, Bins and BinHz follow the range. The signal is seeded noise plus an
+// stride, Bins and BinHz follow the range, and that the analyzer computes no bin
+// above the range. The signal is seeded noise plus an
 // in-band sinusoid so no bin sits on the floor. Rows with at least 8 output bins
 // compare bit for bit; the one-bin row compares within a tolerance, because
 // simd Log10 falls back to a scalar path below a minimum slice length (4 on
-// arm64, f32_arm64.go:770-775 in simd v1.12.0) and the two paths can differ by
-// one ulp.
+// arm64, f32_arm64.go:770-775 in simd v1.12.0) and the two paths can round
+// differently.
 func TestFitFrequencyRange(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -197,6 +198,11 @@ func TestFitFrequencyRange(t *testing.T) {
 			ranged, err := NewFit(FitConfig{SampleRate: c.rate, FrameSize: c.n, Columns: cols, Window: shape, MinHz: c.minHz, MaxHz: c.maxHz})
 			if err != nil {
 				t.Fatal(err)
+			}
+			computed := 0
+			ranged.an.Feed(sig[:c.n], func(power []float32) { computed = len(power) })
+			if computed != c.hi {
+				t.Errorf("the analyzer computes %d bins, want %d", computed, c.hi)
 			}
 			got, err := ranged.Compute(sig, 0)
 			if err != nil {

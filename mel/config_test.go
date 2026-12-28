@@ -42,7 +42,7 @@ func TestBuildEngineLimitsBins(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := 0
-	a.Feed(make([]float32, 8), func(_ []complex64, power []float32) { got = len(power) })
+	a.FeedPower(make([]float32, 8), func(power []float32) { got = len(power) })
 	if got != 3 {
 		t.Errorf("analyzer hands out %d bins, want 3", got)
 	}
