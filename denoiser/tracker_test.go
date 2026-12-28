@@ -188,6 +188,11 @@ func TestAdaptiveStreamReducesStationaryNoise(t *testing.T) {
 			y := runStream(t, d, x, []int{4096})
 			audiotest.AssertFinite(t, "output", y)
 			x, y = x[tc.silence:], y[tc.silence:]
+			// The estimate is in use from its first frame. A tenth of a second is too short
+			// for a bound on the spread.
+			if median, _ := binGains(d, x[:sr/10], y[:sr/10]); median > -9 {
+				t.Errorf("first 0.1 s: median bin changed by %.1f dB, want <= -9", median)
+			}
 			for _, span := range [][2]int{{sr / 2, 4 * sr}, {4 * sr, 6 * sr}} {
 				median, spread := binGains(d, x[span[0]:span[1]], y[span[0]:span[1]])
 				if median > -9 {
