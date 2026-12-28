@@ -238,7 +238,8 @@ func TestAnalyzerFeedSpectrumMatchesFeed(t *testing.T) {
 // TestAnalyzerLimitBins walks one analyzer through a sequence of limits: under
 // each, Feed and FeedSpectrum hand out exactly the first bins of the full row, bit
 // for bit, with no capacity behind them. The limit survives Reset and a rejected
-// call, never changes NumBins, and NumBins restores the full row.
+// call, never changes NumBins, and NumBins restores the full row. Set with samples
+// buffered, it applies from the next frame and leaves the framing alone.
 func TestAnalyzerLimitBins(t *testing.T) {
 	const n, hop = 256, 96
 	sig := testSignal(5 * n)
@@ -291,5 +292,23 @@ func TestAnalyzerLimitBins(t *testing.T) {
 		if frames != len(specs) {
 			t.Fatalf("limit %d: FeedSpectrum gave %d frames, want %d", bins, frames, len(specs))
 		}
+	}
+
+	a.Reset()
+	frames, want := 0, full
+	onFrame := func(_ []complex64, power []float32) {
+		if !slices.Equal(power, powers[frames][:want]) {
+			t.Fatalf("frame %d is not the first %d bins of the full row", frames, want)
+		}
+		frames++
+	}
+	a.Feed(sig[:300], onFrame) // one frame, and samples left over
+	if err := a.LimitBins(5); err != nil {
+		t.Fatal(err)
+	}
+	want = 5
+	a.Feed(sig[300:], onFrame)
+	if frames != len(powers) {
+		t.Fatalf("a limit set mid-stream gave %d frames, want %d", frames, len(powers))
 	}
 }
