@@ -38,7 +38,7 @@ type FitConfig struct {
 	// finite and below the effective MaxHz. Fit still transforms the full
 	// FrameSize, so the range selects which rows are kept and does not change
 	// their values, within the tolerance the package documents (a range of fewer
-	// than 8 bins can differ by one ulp on a SIMD tier); bins above the range are
+	// than 8 bins can round differently on a SIMD tier); bins above the range are
 	// not computed, and those below it are dropped. The sox effect has no
 	// frequency range; this is an extension.
 	MinHz, MaxHz float64

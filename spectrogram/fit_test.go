@@ -161,8 +161,8 @@ func TestFitLevel(t *testing.T) {
 // in-band sinusoid so no bin sits on the floor. Rows with at least 8 output bins
 // compare bit for bit; the one-bin row compares within a tolerance, because
 // simd Log10 falls back to a scalar path below a minimum slice length (4 on
-// arm64, f32_arm64.go:770-775 in simd v1.12.0) and the two paths can differ by
-// one ulp.
+// arm64, f32_arm64.go:770-775 in simd v1.12.0) and the two paths can round
+// differently.
 func TestFitFrequencyRange(t *testing.T) {
 	cases := []struct {
 		name         string
