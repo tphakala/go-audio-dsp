@@ -3,6 +3,7 @@ package gate
 import (
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/tphakala/go-audio-dsp/denoiser"
@@ -70,7 +71,8 @@ func TestSilentLearnedExcerptIsFinite(t *testing.T) {
 }
 
 // TestNoiseFloorNilWhenBlind pins the learned/blind state reported by NoiseFloor,
-// including SetNoiseFloor(nil) returning to blind tracking.
+// including SetNoiseFloor(nil) returning to blind tracking, which starts its warm-up
+// over.
 func TestNoiseFloorNilWhenBlind(t *testing.T) {
 	const sr, frame, hop = 48000, 256, 64
 	g, err := New(Config{SampleRate: sr, FrameSize: frame, HopSize: hop, Strength: denoiser.Medium})
@@ -79,6 +81,9 @@ func TestNoiseFloorNilWhenBlind(t *testing.T) {
 	}
 	if g.NoiseFloor() != nil {
 		t.Error("NoiseFloor should be nil on a blind gate")
+	}
+	if _, err := g.Process(whiteNoise(sr, 0.1, 2)); err != nil { // past the warm-up
+		t.Fatal(err)
 	}
 	if err := g.LearnNoise(whiteNoise(frame*4, 0.1, 1)); err != nil {
 		t.Fatal(err)
@@ -91,6 +96,9 @@ func TestNoiseFloorNilWhenBlind(t *testing.T) {
 	}
 	if g.NoiseFloor() != nil {
 		t.Error("SetNoiseFloor(nil) should return the gate to blind tracking (nil floor)")
+	}
+	if k := slices.IndexFunc(g.noise, func(v float32) bool { return v != epsPower }); k >= 0 {
+		t.Errorf("SetNoiseFloor(nil) kept the earlier blind estimate: bin %d floor %g, want epsPower (pass-through)", k, g.noise[k])
 	}
 }
 
